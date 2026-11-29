@@ -1,0 +1,56 @@
+# Publie @plagnito/crymios-server sur npm, avec une preuve de provenance (le registre
+# atteste que le paquet vient de CE dépôt et de CE flux).
+#
+# Déclenché à la main, ou par une étiquette « npm-v<version> » égale à npm/paquet.json.
+# Machines de GitHub seulement : ce dépôt est public.
+#
+# Publication : soit « publication de confiance » configurée sur npmjs.com pour ce dépôt et
+# ce fichier (aucun secret), soit le secret NPM_TOKEN (jeton d'automatisation npm).
+name: Paquet npm
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['npm-v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Version de l'étiquette = version du paquet
+        if: github.ref_type == 'tag'
+        run: |
+          attendue="$(node -p "require('./npm/paquet.json').version")"
+          [ "${GITHUB_REF_NAME#npm-v}" = "$attendue" ] || { echo "Étiquette ${GITHUB_REF_NAME}, paquet ${attendue}"; exit 1; }
+
+      - name: Tests du serveur
+        working-directory: server
+        run: npm ci && npm test
+
+      - name: Interface
+        working-directory: client
+        run: npm ci && npm run build
+
+      - name: Construire le paquet
+        run: node scripts/paquet-npm.mjs dist-npm
+
+      - name: L'essayer comme un utilisateur
+        run: node scripts/essai-paquet-npm.mjs dist-npm
+
+      - name: Publier
+        run: npm publish dist-npm --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

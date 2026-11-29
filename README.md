@@ -49,6 +49,22 @@ Update:
 git pull && docker compose up -d --build
 ```
 
+### With npm
+
+You need **Node.js 22.13 or newer**. No clone, no build:
+
+```bash
+npx @plagnito/crymios-server init     # creates ~/crymios-server and its settings
+npx @plagnito/crymios-server start    # http://localhost:4800
+npx @plagnito/crymios-server code     # installation code for the first administrator
+```
+
+Everything the server writes (database, attachments, secrets, settings) stays in
+`~/crymios-server` (or `--dossier <path>`), never in the package. On Linux,
+`sudo npm install -g @plagnito/crymios-server` then
+`sudo crymios-server install-service --dossier <path> --utilisateur <account>` starts it with
+the machine. Details: [`npm/README.md`](npm/README.md).
+
 ### Reach your server from the Internet
 
 The server speaks plain HTTP on port 4800. To use it from anywhere it needs an **HTTPS**

@@ -129,6 +129,16 @@ router.put('/certificat-cle', authRequired, (req, res) => {
 // Résolution complète des destinataires (étend listes + alias) → { email, publicKey, online }
 const CERT = 'u.sign_public_key AS sign, u.cert_cle_chiffrement AS cert, u.is_box AS box';
 const certifie = (r) => (r.box ? {} : { sign: r.sign || null, cert: r.cert || null });
+// Une adresse hors des domaines maison n'est PAS forcément sur un autre serveur : un compte,
+// un alias ou une liste peuvent porter une adresse pro hébergée ici (« support@acme.mail »),
+// et tout le domaine pro d'une organisation d'ici l'est aussi (une faute de frappe y reste
+// « inconnue » au lieu de partir chercher un serveur « acme.mail » qui n'existe pas).
+// Un compte d'un autre serveur déjà connu (distant_domaine) reste, lui, distant.
+const hebergeeIci = (email, domaine) => !!(
+  db.prepare('SELECT 1 FROM users WHERE email = ? AND distant_domaine IS NULL').get(email)
+  || db.prepare('SELECT 1 FROM aliases WHERE alias_email = ?').get(email)
+  || db.prepare('SELECT 1 FROM groups WHERE group_email = ?').get(email)
+  || db.prepare('SELECT 1 FROM org_mail_domains WHERE domain = ?').get(domaine));
 router.get('/recipients', authRequired, async (req, res, next) => {
   const inputs = String(req.query.emails || '').split(',').map(norm).filter(Boolean);
   const recipients = new Map(); // email -> { pk, id }
@@ -136,10 +146,7 @@ router.get('/recipients', authRequired, async (req, res, next) => {
   const distants = []; // adresses d'autres serveurs Crymios (même déjà connues : clé à revérifier)
   for (const email of inputs) {
     const p = decouper(email);
-    if (p && estDomaineDistant(p.domaine)) {
-      const local = db.prepare('SELECT distant_domaine FROM users WHERE email = ?').get(email);
-      if (!local || local.distant_domaine) { distants.push(email); continue; }
-    }
+    if (p && estDomaineDistant(p.domaine) && !hebergeeIci(email, p.domaine)) { distants.push(email); continue; }
     const g = db.prepare('SELECT id FROM groups WHERE group_email = ?').get(email);
     if (g) {
       const members = db.prepare(`SELECT u.id, u.email, u.public_key AS pk, ${CERT} FROM group_members gm JOIN users u ON u.id = gm.member_id WHERE gm.group_id = ?`).all(g.id);

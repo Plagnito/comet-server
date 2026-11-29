@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const REPO = process.env.COMET_REPO || process.env.GITHUB_REPO || 'Plagnito/comet-server';
-const CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../data/downloads');
+// Dans COMET_DATA_DIR quand il est fixé (paquet npm : le dossier du paquet n'est pas à soi) ;
+// sinon l'emplacement historique, server/data/downloads (Pi, Docker).
+const CACHE_DIR = process.env.COMET_DATA_DIR
+  ? join(process.env.COMET_DATA_DIR, 'downloads')
+  : join(dirname(fileURLToPath(import.meta.url)), '../../data/downloads');
 const TTL = 10 * 60 * 1000;
 
 // Reconnaissance de l'OS d'après le nom de fichier de l'asset.

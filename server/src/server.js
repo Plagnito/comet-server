@@ -50,6 +50,7 @@ import { depotActif, purgerDepot } from './services/depot.js';
 import inviteRoutes from './routes/invites.js';
 import orgMailRoutes from './routes/orgmail.js';
 import entreprisesRoutes from './routes/entreprises.js';
+import demenagementRoutes from './routes/demenagement.js';
 import { startMailSync } from './services/mailbridge.js';
 import { startOutboxSender } from './services/outbox.js';
 import { startScheduledSender } from './services/scheduled.js';
@@ -227,6 +228,7 @@ if (depotActif()) {
 app.use('/api/invites', inviteRoutes);
 app.use('/api/org-mail', orgMailRoutes);
 app.use('/api/entreprises', entreprisesRoutes);
+app.use('/api/demenagement', demenagementRoutes);
 app.use('/api/templates', templateRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api/federation', federationRoutes);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Marque from '../components/Marque.jsx';
 import Login from './Login.jsx';
+import { demenagementEnSuivi } from '../components/Demenagement.jsx';
 import { useFond } from '../fonds.js';
 import horizon from '../assets/fonds/voie-lactee-horizon.webp';
 import nuitBleue from '../assets/fonds/voie-lactee-bleue.webp';
@@ -73,16 +74,20 @@ function useParallaxe(ref) {
 }
 
 export default function Landing() {
-  const [showAuth, setShowAuth] = useState(LOGICIEL);
+  // Après un départ confirmé, l'écran de connexion d'abord : c'est là que se lit le suivi.
+  // L'écran d'accès s'ouvre pour se connecter ou pour créer un compte : « Créer un compte »
+  // menait à « Connectez-vous », où rien ne disait comment s'y prendre.
+  const [acces, setAcces] = useState(() => (LOGICIEL || demenagementEnSuivi() ? 'connexion' : null));
   // La page de présentation garde son propre décor ; l'écran de connexion prend le fond choisi.
-  useFond(showAuth);
+  useFond(!!acces);
   const [dl, setDl] = useState(null); // { version, assets:[{os,name,size}] }
   useEffect(() => { fetch('/api/download/releases').then((r) => r.json()).then(setDl).catch(() => setDl({ version: null, assets: [] })); }, []);
   const hero = useRef(null);
   useParallaxe(hero);
-  if (showAuth) return <Login onBack={() => setShowAuth(false)} />;
+  if (acces) return <Login intention={acces} onBack={() => setAcces(null)} />;
 
-  const connexion = () => setShowAuth(true);
+  const connexion = () => setAcces('connexion');
+  const creerCompte = () => setAcces('creer');
   const build = (os) => dl && dl.assets && dl.assets.find((a) => a.os === os);
   const windows = build('win');
   const autres = ['mac', 'linux'].map(build).filter(Boolean);
@@ -100,7 +105,7 @@ export default function Landing() {
         </nav>
         <div className="v1-actions">
           <button type="button" className="v1-bouton v1-bouton-cadre" onClick={connexion}>Se connecter</button>
-          <button type="button" className="v1-bouton v1-bouton-plein v1-btn" onClick={connexion}>Créer un compte</button>
+          <button type="button" className="v1-bouton v1-bouton-plein v1-btn" onClick={creerCompte}>Créer un compte</button>
         </div>
       </header>
 
@@ -116,7 +121,7 @@ export default function Landing() {
             <h1 className="v1-titre v1-serif">Vos messages<br />ne regardent <em>que vous.</em></h1>
             <p className="v1-chapo">Courrier, messagerie d'équipe et coffre-fort : tout est chiffré sur votre appareil avant de partir. Le serveur transporte, il ne lit pas. Et si vous le voulez, il ne garde pas votre courrier.</p>
             <div className="v1-appels">
-              <button type="button" className="v1-bouton v1-appel-plein v1-btn" onClick={connexion}>Créer un compte</button>
+              <button type="button" className="v1-bouton v1-appel-plein v1-btn" onClick={creerCompte}>Créer un compte</button>
               <a href="#telecharger" className="v1-bouton v1-appel-cadre">Télécharger l'application</a>
             </div>
             <p className="v1-garanties">Code ouvert · Hébergeable chez vous · Sans publicité ni pistage</p>

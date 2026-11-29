@@ -11,6 +11,7 @@ import EcranConnexion, { useEtapes, Actions, Continuer, Signe } from '../compone
 import Solidite, { evaluerMotDePasse } from '../components/Solidite.jsx';
 import { MIN_LEN } from '../motdepasse.js';
 import { passkeysPossibles, messagePasskey } from '../passkey.js';
+import { SuiviDemenagement } from '../components/Demenagement.jsx';
 
 const CODE_OU_SECOURS = /^(\d{6}|[0-9a-f]{5}-?[0-9a-f]{5})$/i;
 
@@ -22,16 +23,22 @@ function raisonConnexion(err) {
   return err?.message || 'Connexion impossible. Réessayez.';
 }
 
-export default function Login({ onBack }) {
+// Ce serveur crée-t-il ses comptes AILLEURS (identifiant central) quand il ferme l'inscription ?
+const CREATION_EXTERNE = false;
+
+export default function Login({ onBack, intention = 'connexion' }) {
   useFond(); // le fond choisi dès l'écran de connexion (Paramètres → Apparence)
   const { login, register, verify2fa, verify2faPasskey } = useAuth();
   const { etape, aller, sortie } = useEtapes('identifiants');
   // Inscription : proposée seulement si CE serveur l'a ouverte (COMET_INSCRIPTION).
   const [inscription, setInscription] = useState(false);
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
+  // Venu de « Créer un compte » : le formulaire si ce serveur l'a ouvert, sinon l'écran qui
+  // dit comment obtenir un compte (jamais « Connectez-vous », qui laissait sans réponse).
   useEffect(() => { api.get('/auth/options').then((r) => {
     setInscription(!!r?.inscription); setBootstrapRequired(!!r?.bootstrapRequired);
-  }).catch(() => {}); }, []);
+    if (intention === 'creer') changer(r?.inscription || r?.bootstrapRequired ? 'creer' : 'nouveau');
+  }).catch(() => { if (intention === 'creer') changer('nouveau'); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -184,6 +191,16 @@ export default function Login({ onBack }) {
         <div className="cx-liens"><button type="button" className="cx-lien" onClick={() => { setPassword(''); setConfirmation(''); changer('identifiants'); }}>Déjà un compte ? <b>Se connecter</b></button></div>
       </form>
     );
+  } else if (n === 'nouveau') {
+    contenu = (
+      <>
+        <h1>{CREATION_EXTERNE ? 'Créez votre compte' : 'Pas d’inscription ici'}</h1>
+        {!CREATION_EXTERNE && (
+          <p className="cx-sous">Ce serveur n’ouvre pas d’inscription : demandez un compte à son administrateur.</p>
+        )}
+        <div className="cx-liens"><button type="button" className="cx-lien" onClick={() => changer('identifiants')}>Déjà un compte ? <b>Se connecter</b></button></div>
+      </>
+    );
   } else if (n === 'refus') {
     contenu = (
       <>
@@ -220,5 +237,5 @@ export default function Login({ onBack }) {
     );
   }
 
-  return <EcranConnexion etape={etape} sortie={sortie} haut={accueil}>{contenu}</EcranConnexion>;
+  return <EcranConnexion etape={etape} sortie={sortie} haut={accueil}>{etape.nom === 'identifiants' && <SuiviDemenagement />}{contenu}</EcranConnexion>;
 }

@@ -452,6 +452,17 @@ export async function numeroDeSecurite(adresseA, cleA, adresseB, cleB, signA = n
 // clé qu'elle n'a pas signée : le serveur ne peut plus glisser la sienne.
 const texteCertificat = (cleRsaB64) => `comet-cle-chiffrement-v1\n${cleRsaB64}`;
 
+/**
+ * Signe la redirection d'un déménagement (docs/demenagement.md) : « ce compte part de `de`
+ * vers `vers` ». Le texte est construit ICI, depuis l'adresse que la personne a tapée : le
+ * serveur ne peut pas faire signer un autre départ que celui qu'elle voit. Même format que
+ * texteRedirection côté serveur.
+ */
+export async function signerRedirection(identite, { id, de, vers }) {
+  const texte = ['comet-demenagement-v1', id, String(de).toLowerCase(), String(vers).toLowerCase()].join('\n');
+  return b64(await subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texte)));
+}
+
 export async function certifierCle(identite, cleRsaB64) {
   return b64(await subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texteCertificat(cleRsaB64))));
 }

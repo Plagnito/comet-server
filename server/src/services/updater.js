@@ -18,6 +18,9 @@ const ENV = { ...process.env, PATH: `${NODE_DIR}${delimiter}${process.env.PATH |
 const sh = (cmd, cwd) => execSync(cmd, { cwd, env: ENV, stdio: 'pipe' });
 
 export function localCommit() {
+  // Version fixée par qui lance le serveur (paquet npm) : installé dans un node_modules,
+  // `git rev-parse` remonterait jusqu'au dépôt qui CONTIENT le paquet et rendrait son commit.
+  if (process.env.COMET_VERSION) return String(process.env.COMET_VERSION).trim();
   // stderr ignoré : hors dépôt git (image Docker, archive), l'absence de commit est
   // un cas normal, pas une erreur à afficher à chaque démarrage.
   try { return execSync('git rev-parse HEAD', { cwd: repoRoot, env: ENV, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); }

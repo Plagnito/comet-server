@@ -15,6 +15,7 @@ import { authRequired } from '../auth.js';
 import { federationActive, mode, LIMITES, DOMAINE_VALIDE } from '../federation/config.js';
 import { ErreurFederation, verifierRequete, documentPublic, pair, oublierCaches } from '../federation/pairs.js';
 import { servirCles, recevoirLivraison, etatPour } from '../federation/service.js';
+import { recevoirAnnonce, recevoirPret, servirPage, terminerDepart } from '../federation/demenagement.js';
 import { tournerIdentite } from '../federation/identite.js';
 import { empreinte } from '../federation/signature.js';
 import { domaineLocal } from '../federation/config.js';
@@ -65,6 +66,11 @@ const signe = (chemin, traiter) => async (req, res) => {
 
 entreServeurs.post('/cles', signe('/v1/cles', (emetteur, o) => servirCles(o.adresses)));
 entreServeurs.post('/livraison', signe('/v1/livraison', (emetteur, o) => recevoirLivraison(emetteur, o)));
+// Déménagement d'un compte (docs/demenagement.md) : côté arrivée, puis côté départ.
+entreServeurs.post('/arrivee/annonce', signe('/v1/arrivee/annonce', (emetteur, o) => recevoirAnnonce(emetteur, o)));
+entreServeurs.post('/arrivee/pret', signe('/v1/arrivee/pret', (emetteur, o) => recevoirPret(emetteur, o)));
+entreServeurs.post('/demenagement/page', signe('/v1/demenagement/page', (emetteur, o) => servirPage(emetteur, o)));
+entreServeurs.post('/demenagement/termine', signe('/v1/demenagement/termine', (emetteur, o) => terminerDepart(emetteur, o)));
 entreServeurs.use((err, req, res, next) => repondreErreur(res, err)); // eslint-disable-line no-unused-vars
 
 // ── Pour l'interface ────────────────────────────────────────────────────────

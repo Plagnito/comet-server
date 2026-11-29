@@ -159,7 +159,7 @@ export async function etablir(domaine, { forcer = false } = {}) {
 }
 
 // ── Appel signé vers un autre serveur ───────────────────────────────────────
-export async function appelSigne(domaine, chemin, objet) {
+export async function appelSigne(domaine, chemin, objet, { reponseMax, delai } = {}) {
   const local = domaineLocal();
   const cible = await etablir(domaine);
   const corps = Buffer.from(JSON.stringify(objet));
@@ -170,6 +170,8 @@ export async function appelSigne(domaine, chemin, objet) {
   const rep = await appeler(`${cible.api}${chemin.replace(/^\/v1/, '')}`, {
     methode: 'POST',
     autoriserPrive: cible.autoriserPrive,
+    ...(reponseMax ? { reponseMax } : {}),
+    ...(delai ? { delai } : {}),
     corps,
     entetes: {
       'content-type': 'application/json',

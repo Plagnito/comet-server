@@ -12,6 +12,7 @@
 import { db } from '../db.js';
 
 import { DOMAINE_NOUVEAUX, DOMAINES_MAISON, propre, decouperAdresse as decouper, estMaison, variantes } from '../util/domaines.js';
+import { domaineLocal } from '../federation/config.js';
 
 export { DOMAINE_NOUVEAUX, DOMAINES_MAISON, estMaison, variantes };
 
@@ -31,7 +32,18 @@ export function adresseEnregistree(raw) {
   let a = propre(raw);
   if (!a) return '';
   if (!a.includes('@')) a = `${a}@${DOMAINE_NOUVEAUX}`;
-  if (!estMaison(a)) return a;
+  if (!estMaison(a)) {
+    // L'adresse de CE serveur dans la fédération (COMET_DOMAINE) : « camille@entreprise.fr »
+    // désigne le compte « camille » d'ici — c'est l'adresse que ses utilisateurs connaissent,
+    // et celle qu'un compte déménagé reçoit. Un compte enregistré tel quel reste prioritaire.
+    const p = decouper(a);
+    if (!p || p.domaine !== domaineLocal()) return a;
+    for (const [sql] of PAR_TABLE) { const r = db.prepare(sql).get(a); if (r) return r.a; }
+    for (const v of variantes(`${p.local}@${DOMAINE_NOUVEAUX}`)) {
+      for (const [sql] of PAR_TABLE) { const r = db.prepare(sql).get(v); if (r) return r.a; }
+    }
+    return a;
+  }
   for (const v of variantes(a)) {
     for (const [sql] of PAR_TABLE) { const r = db.prepare(sql).get(v); if (r) return r.a; }
   }

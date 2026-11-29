@@ -11,3 +11,6 @@ server/data/attachments/
 server/data/downloads/
 release/
 .DS_Store
+
+# Paquet npm construit par scripts/paquet-npm.mjs
+dist-npm/

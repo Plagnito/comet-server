@@ -10,13 +10,14 @@ import { applyRules } from '../services/rules.js';
 import { suivreLivraison } from '../services/remisedirecte.js';
 import { deliverMessage } from '../services/mail.js';
 import {
-  domaineLocal, federationActive, decouper, adresseFederee, DOMAINE_INTERNE, LIMITES, estDomaineDistant,
+  domaineLocal, federationActive, decouper, adresseFederee, DOMAINE_INTERNE, LIMITES, estDomaineDistant, DOMAINE_VALIDE,
 } from './config.js';
 import { ErreurFederation, appelSigne, etablir, rotationsConnues, pair } from './pairs.js';
 import { ErreurReseau } from './reseau.js';
 import { signerAvecIdentite, identite } from './identite.js';
 import { texteCle, texteCle2, verifier, empreinte } from './signature.js';
 import { cleSignatureValide, verifierCertificat } from '../services/signature-auteur.js';
+import { nouvelleAdresse } from './demenagement.js';
 import './schema.js';
 
 import { DOMAINES_MAISON } from '../util/domaines.js';
@@ -111,7 +112,13 @@ export function servirCles(adresses) {
     const p = decouper(brute);
     if (!p || p.domaine !== domaineLocal()) continue;
     const u = compteLocal(p.adresse);
-    if (!u || !u.public_key) { cles[p.adresse] = null; continue; }
+    if (!u || !u.public_key) {
+      // Un compte parti : on donne sa nouvelle adresse, sans clé. L'expéditeur s'arrête et
+      // l'affiche ; il ne doit surtout pas croire l'adresse inconnue (envoi hors Crymios).
+      const nouvelle = !u ? nouvelleAdresse(`${p.local}@crymios.mail`) : null;
+      cles[p.adresse] = nouvelle ? { adresse: p.adresse, demenage: nouvelle } : null;
+      continue;
+    }
     const enr = { adresse: p.adresse, cle: u.public_key, date };
     const cleSignature = u.sign_public_key || '';
     cles[p.adresse] = {
@@ -155,10 +162,14 @@ export async function resoudreDistants(adresses) {
       const atteste = (enr) => verifier(serveur.cle, texteCle(enr), enr.signature);
       // Une signature qui ne colle pas à la clé mémorisée : peut-être une rotation chez lui.
       // On relit son document UNE fois (la rotation n'est acceptée que signée).
-      if (liste.some((a) => json.cles[a] && !atteste(json.cles[a]))) serveur = await etablir(domaine, { forcer: true });
+      if (liste.some((a) => json.cles[a]?.cle && !atteste(json.cles[a]))) serveur = await etablir(domaine, { forcer: true });
       for (const adresse of liste) {
         const enr = json.cles[adresse];
         if (!enr) { res.inconnus.push(adresse); continue; }
+        if (!enr.cle && typeof enr.demenage === 'string' && decouper(enr.demenage)) {
+          res.erreurs.push({ adresse, raison: `${adresse} a déménagé : écrivez désormais à ${decouper(enr.demenage).adresse}.`, nouvelle: decouper(enr.demenage).adresse });
+          continue;
+        }
         // Le serveur relaie, mais vérifie lui aussi : il ne stocke rien de non attesté.
         if (enr.adresse !== adresse || !atteste(enr)) {
           res.erreurs.push({ adresse, raison: `Clé de ${adresse} mal signée par ${domaine}.` }); continue;
@@ -260,7 +271,7 @@ export function depuisAttestation(adresse, domaine) {
 const idGlobal = () => `comet:${randomUUID()}@${domaineLocal()}`;
 
 // Contrôles côté expéditeur, AVANT d'écrire quoi que ce soit.
-export function controlerEnvoi({ expediteur, ids, encrypted, cles = {}, programme = false, ephemere = false }) {
+export function controlerEnvoi({ expediteur, ids, encrypted, cles = {}, programme = false, ephemere = false, resoudre = null }) {
   const distants = idsDistants(ids);
   if (!distants.length) return [];
   if (!federationActive()) throw new ErreurFederation('La fédération n\'est pas active sur ce serveur.', 'inactive', 400);
@@ -268,9 +279,12 @@ export function controlerEnvoi({ expediteur, ids, encrypted, cles = {}, programm
   if (!encrypted) throw new ErreurFederation('Le courrier vers un autre serveur Crymios est toujours chiffré.', 'non_chiffre', 400);
   if (programme || ephemere) throw new ErreurFederation('Envoi programmé et messages éphémères ne sont pas encore possibles vers un autre serveur.', 'option', 400);
   const parEmail = new Map(Object.entries(cles).map(([e, k]) => [String(e).toLowerCase(), k]));
+  // Une clé donnée sous une autre adresse du même compte (l'ancienne adresse d'un compte parti,
+  // un alias) compte aussi : c'est ainsi que les clés sont ensuite rangées (mail.js, emailToId).
+  const parId = new Set(resoudre ? [...parEmail].filter(([, k]) => k).map(([e]) => resoudre(e)) : []);
   for (const id of distants) {
     const u = db.prepare('SELECT email FROM users WHERE id = ?').get(id);
-    if (!parEmail.get(u.email)) throw new ErreurFederation(`Clé de message manquante pour ${u.email}.`, 'cle_manquante', 400);
+    if (!parEmail.get(u.email) && !parId.has(id)) throw new ErreurFederation(`Clé de message manquante pour ${u.email}.`, 'cle_manquante', 400);
   }
   return distants;
 }
@@ -337,6 +351,22 @@ function nonRemis(expediteurId, adresses, raison) {
   } catch (e) { console.error('[federation] avis de non-remise :', e.message); }
 }
 
+// Le destinataire a déménagé : même charge, vers sa nouvelle adresse, sur son nouveau serveur.
+// La clé RSA du compte n'a pas changé, donc la clé de message enveloppée reste valable.
+// Une seule redirection par message et par adresse (pas de rebond sans fin).
+function rediriger(e, charge, refus) {
+  const n = decouper(refus?.nouvelle);
+  const ancienne = String(refus?.adresse || '').toLowerCase();
+  if (!n || !DOMAINE_VALIDE.test(n.domaine) || n.domaine === domaineLocal() || !charge.cles?.[ancienne] || charge.redirigeDe) return false;
+  const remplacer = (l) => (Array.isArray(l) ? l.map((x) => (String(x).toLowerCase() === ancienne ? n.adresse : x)) : l);
+  const neuve = { ...charge, a: remplacer(charge.a), cc: remplacer(charge.cc), cles: { [n.adresse]: charge.cles[ancienne] }, redirigeDe: ancienne };
+  const maintenant = Date.now();
+  db.prepare('INSERT INTO federation_envois (message_id, expediteur_id, domaine, charge, prochain_essai, cree_le) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(e.message_id, e.expediteur_id, n.domaine, JSON.stringify(neuve), maintenant, maintenant);
+  setImmediate(() => { traiterFile().catch((err) => console.error('[federation] file :', err.message)); });
+  return true;
+}
+
 const delaiApres = (tentatives) => Math.min(30_000 * 2 ** tentatives, 3600_000);
 let enCours = null;
 
@@ -358,7 +388,8 @@ async function essayer(e) {
     const { statut, json } = await appelSigne(e.domaine, '/v1/livraison', charge);
     if (statut === 200 && json) {
       finir('livre', null);
-      const refuses = Array.isArray(json.refuses) ? json.refuses : [];
+      const tous = Array.isArray(json.refuses) ? json.refuses : [];
+      const refuses = tous.filter((r) => !rediriger(e, charge, r));
       if (refuses.length) nonRemis(e.expediteur_id, refuses.map((r) => r.adresse), refuses.map((r) => `${r.adresse} : ${r.raison}`).join(' ; '));
       return;
     }
@@ -417,7 +448,12 @@ export function recevoirLivraison(emetteur, c) {
       vus.add(p.adresse);
       const u = compteLocal(p.adresse);
       const k = cles[p.adresse];
-      if (!u) refuses.push({ adresse: p.adresse, raison: 'compte inconnu' });
+      if (!u) {
+        // Un compte parti vers un autre serveur : on donne sa nouvelle adresse, et le serveur
+        // expéditeur y renvoie le message (même clé : rien à rechiffrer).
+        const nouvelle = nouvelleAdresse(`${p.local}@crymios.mail`);
+        refuses.push(nouvelle ? { adresse: p.adresse, raison: `a déménagé : ${nouvelle}`, nouvelle } : { adresse: p.adresse, raison: 'compte inconnu' });
+      }
       else if (!chaine(k, 2000)) refuses.push({ adresse: p.adresse, raison: 'clé de message manquante' });
       else acceptes.push({ adresse: p.adresse, user: u, kind, cle: k });
     }

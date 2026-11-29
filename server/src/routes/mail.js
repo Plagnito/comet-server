@@ -508,6 +508,7 @@ router.post('/', (req, res) => {
       ids: [...toRes.ids, ...ccRes.ids],
       encrypted: !!encrypted,
       cles: req.body.keys || {},
+      resoudre: emailToId,
       programme: !isNaN(sched0) && sched0 > Date.now() + 5000,
       ephemere: !!eph0.burnAfterRead || Math.floor(Number(eph0.ttlSeconds) || 0) > 0,
     });

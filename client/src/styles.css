@@ -88,6 +88,12 @@ body {
 }
 button { font-family: inherit; cursor: pointer; }
 input, textarea, select { font-family: inherit; color: var(--text); }
+/* Un menu sans fond explicite gardait le BLANC du navigateur, avec le texte clair du thème
+   sombre : il devenait illisible (Paramètres, Box maison…). Fond du thème pour tous ; un
+   style plus précis (.eph-select, .cp-row) garde la main. `color-scheme` fait aussi dessiner
+   en sombre la liste déroulante ouverte et les autres contrôles natifs. */
+select, option { background-color: var(--surface); }
+:root[data-theme="dark"] { color-scheme: dark; }
 svg { display: block; flex-shrink: 0; }
 
 .update-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 100; display: flex; align-items: center; justify-content: center; gap: 14px; background: var(--accent); color: #fff; padding: 9px 16px; font-size: 13.5px; font-weight: 500; box-shadow: 0 2px 12px rgba(15, 23, 42, .25); }
@@ -127,6 +133,9 @@ svg { display: block; flex-shrink: 0; }
 .field input:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .auth-switch { margin-top: 18px; text-align: center; font-size: 13.5px; color: var(--muted); }
 .auth-switch button { background: none; border: none; color: var(--accent); font-weight: 600; padding: 0; }
+/* Information neutre (pas une erreur) : suivi d'un déménagement sur l'écran de connexion. */
+.note-info { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); padding: 10px 13px; border-radius: var(--radius); font-size: 13px; margin-bottom: 15px; }
+.note-info a { color: inherit; text-decoration: underline; }
 .alert { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); padding: 10px 13px; border-radius: var(--radius); font-size: 13px; margin-bottom: 15px; }
 .hint { font-size: 12px; color: var(--muted); margin-top: 5px; }
 
@@ -552,6 +561,7 @@ html.desktop { --radius: 8px; }
 .settings-body[data-sec="confidentialite"] .ss-confidentialite,
 .settings-body[data-sec="bureau"] .ss-bureau,
 .settings-body[data-sec="apparence"] .ss-apparence,
+.settings-body[data-sec="federation"] .ss-federation,
 .settings-body[data-sec="avance"] .ss-avance { display: block; }
 @media (max-width: 720px) {
   .settings-modal { flex-direction: column; height: 92vh; width: 96vw; }
@@ -892,6 +902,9 @@ input:focus, textarea:focus, select:focus { box-shadow: 0 0 0 3px color-mix(in s
 .cx-suffixe { position: absolute; right: 14px; top: 50%; translate: 0 -50%; color: var(--cx-muted); font-size: 14px; pointer-events: none; }
 .cx-aide { font-size: 12.5px; color: var(--cx-muted); margin: 7px 0 0; line-height: 1.45; }
 .cx-erreur { color: var(--cx-danger); }
+/* Suivi d'un déménagement sur l'écran d'entrée : les couleurs de l'écran, pas celles du thème. */
+.cx .note-info { color: var(--cx-texte); background: var(--cx-accent-doux); border-color: color-mix(in srgb, var(--cx-accent) 45%, transparent); }
+.cx .note-info .btn.ghost { color: var(--cx-texte); border-color: var(--cx-bord); }
 
 .cx-solidite { margin-top: 9px; }
 .cx-barres { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }

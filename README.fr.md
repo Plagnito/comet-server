@@ -49,6 +49,22 @@ Mettre à jour :
 git pull && docker compose up -d --build
 ```
 
+### Avec npm
+
+Il faut **Node.js 22.13 ou plus récent**. Ni clonage, ni compilation :
+
+```bash
+npx @plagnito/crymios-server init     # crée ~/crymios-server et ses réglages
+npx @plagnito/crymios-server start    # http://localhost:4800
+npx @plagnito/crymios-server code     # code d'installation du premier administrateur
+```
+
+Tout ce que le serveur écrit (base, pièces jointes, secrets, réglages) reste dans
+`~/crymios-server` (ou `--dossier <chemin>`), jamais dans le paquet. Sous Linux,
+`sudo npm install -g @plagnito/crymios-server` puis
+`sudo crymios-server install-service --dossier <chemin> --utilisateur <compte>` le démarre avec
+la machine. Détails : [`npm/README.md`](npm/README.md).
+
 ### Rendre le serveur joignable depuis Internet
 
 Le serveur écoute en HTTP sur le port 4800. Pour s'y connecter de partout, il lui faut

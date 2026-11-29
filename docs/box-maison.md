@@ -2,7 +2,9 @@
 
 > **Proposition de conception (22/11/2026), décisions prises le même jour. Étapes 1 et 2 construites
 > le 22/11 (voir « Étape 1 » et « Étape 2 : ce qui est construit » plus bas), avec le réseau local
-> et le stockage externe demandés en cours de route ; les étapes 3 à 6 restent à faire.** Idée de Plagnito : chaque
+> et le stockage externe demandés en cours de route ; étapes 3 et 4 construites les 22 et 23/11,
+> désactivées par défaut ; étape 5 en partie faite, étape 6 à faire. Première box sur un vrai
+> Raspberry Pi le 29/11 (voir « Installation en une commande »).** Idée de Plagnito : chaque
 > utilisateur peut installer chez lui un petit appareil (Raspberry Pi, vieux PC Windows ou
 > Linux) qui **reçoit tous ses messages**, pour que les serveurs n'aient plus à les garder.
 > Sur option, cet appareil peut aussi **relayer** pour d'autres. Décision prise en
@@ -322,12 +324,14 @@ chiffré (`stockage:limite`, `stockage:espace`) :
 - **Android** : implémenté le 22/11 (comet-mail-android, PR #11) — même protocole, vérifié
   contre le même vecteur officiel, et testé contre la VRAIE box (relais et Wi-Fi). Pas encore
   essayé sur un téléphone.
-- **Windows (comet-entreprise)** n'ouvre pas encore le canal : il lit par le relais en clair de
-  l'étape 1.
+- **Windows (comet-entreprise)** n'ouvrait pas le canal (il lisait par le relais en clair de
+  l'étape 1) ; cette application est retirée depuis le 29/11 (un seul client, voir
+  `plan-client-unique.md`), l'app de bureau Crymios ouvre le canal.
 - Le pont réseau local de l'app de bureau a été essayé dans le vrai Electron le 22/11 (page de
   production, vraie box) ; il part avec la version 1.0.4 de l'application.
-- Le code de vérification ne s'affiche que dans le journal de la box ; un écran ou un QR viendra
-  avec l'installation en un geste (étape 5).
+- Le code de vérification s'affiche dans le journal de la box, à la fin de l'installation et sur
+  la page de la box (voir « Installation en une commande ») ; reste un QR, avec l'installation en
+  un geste (étape 5).
 
 Tests : `noise.test.js` (vecteur officiel), `box-canal.test.js` (vraie box contre vrai central :
 code, certificat, relais, 409 « central », requêtes simultanées, intrus, fausse box, réseau
@@ -360,8 +364,27 @@ Comet (Paramètres → Confidentialité → Box maison) affiche, avec le jeton :
 
 Éprouvé le 22/11 dans une vraie Ubuntu avec systemd (WSL) contre un serveur d'essai :
 installation, code identique à celui de l'appareil, page affichée, mise à jour sans jeton,
-désinstallation. **Non éprouvé** : l'installation de Node par le script (Node était déjà là)
-et un vrai Raspberry Pi.
+désinstallation.
+
+**Éprouvé sur un vrai Raspberry Pi le 29/11/2026** (Debian 13 « trixie », arm64, sans Node au
+départ), contre le serveur de production et un vrai compte, avec la commande affichée par
+l'application :
+
+- le script a installé **Node 24** (NodeSource) lui-même, créé l'utilisateur, téléchargé le
+  paquet à la version du serveur et démarré le service, actif au démarrage, sans relance ;
+- la page de la box répond par son adresse IP et par `<nom>.local:4799` ;
+- la box a **rattrapé tout l'historique** du compte (son curseur égale la fin du journal du
+  central) et relève un nouveau message **en moins de 10 s** (le central la prévient par le
+  tunnel) ;
+- l'application web affiche « Canal chiffré : à travers le serveur » et lit l'espace de la box
+  (courrier stocké, place libre) **par le canal chiffré** : la chaîne appareil → central → box est
+  complète.
+
+Pour suivre une box sans accès root à la machine : côté central, la table `boxes` (`curseur`,
+`vu_a`) comparée au plus grand `seq` de `mail_changes` dit si elle est à jour et quand elle est
+passée. Restent à éprouver sur une vraie box : la liaison directe par le réseau local depuis
+l'app de bureau, la sauvegarde quotidienne sur un support branché, et l'effacement de la copie
+du serveur (désactivé tant que la box n'a pas de sauvegarde).
 
 ## Étape 3 : boîtes opaques (livraisons 1 à 3, 22/11/2026 — désactivées par défaut)
 

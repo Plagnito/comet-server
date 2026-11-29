@@ -11,6 +11,7 @@ import ArchiveUsb from './ArchiveUsb.jsx';
 import RemiseDirecte from './RemiseDirecte.jsx';
 import Apparence from './Apparence.jsx';
 import BoxMaison from './BoxMaison.jsx';
+import Demenagement from './Demenagement.jsx';
 import { retentionText } from '../categories.js';
 import { passkeysPossibles, creerPasskey, preuvePasskey, messagePasskey } from '../passkey.js';
 import { copierCodesSecours, telechargerCodesSecours } from '../codes-secours.js';
@@ -27,6 +28,7 @@ const SETTINGS_SECTIONS = [
   { id: 'confidentialite', label: 'Confidentialité', icon: 'lock' },
   { id: 'bureau', label: 'Application de bureau', icon: 'comet', desktop: true },
   { id: 'apparence', label: 'Apparence', icon: 'sun' },
+  { id: 'federation', label: 'Autres serveurs', icon: 'mail', federation: true },
   { id: 'avance', label: 'Avancé', icon: 'sliders' },
 ];
 
@@ -564,7 +566,7 @@ export default function Settings({ onClose, onAccountsChanged, section = null })
       <div className="settings-modal">
         <aside className="settings-nav">
           <div className="settings-nav-title">Paramètres</div>
-          {SETTINGS_SECTIONS.filter((s) => !s.desktop || isDesktop).map((s) => (
+          {SETTINGS_SECTIONS.filter((s) => (!s.desktop || isDesktop) && (!s.federation || fedEtat?.active)).map((s) => (
             <button key={s.id} className={`settings-nav-item ${sec === s.id ? 'active' : ''}`} onClick={() => setSec(s.id)}>
               <Icon name={s.icon} size={16} /> {s.label}
             </button>
@@ -656,6 +658,7 @@ export default function Settings({ onClose, onAccountsChanged, section = null })
               : <div className="setting-desc">Votre adresse n'est pas joignable depuis les autres serveurs Crymios (seuls les comptes en @crymios.mail, @comet.mail ou @{fedEtat.domaine} le sont).</div>}
             <div className="setting-desc" style={{ marginTop: 8 }}>Empreinte de ce serveur ({fedEtat.domaine}) — celle que les autres serveurs mémorisent :</div>
             <div className="secret-box" style={{ fontSize: 14, letterSpacing: 1 }}>{fedEtat.empreinteServeur}</div>
+            <Demenagement adresse={fedEtat.adresse} facteurRequis={enabled} passkeyIci={passkeyIci} />
           </div>
         )}
         {fedEtat?.erreur && <div className="hint" style={{ color: 'var(--danger)', marginTop: 8 }}>Fédération indisponible : {fedEtat.erreur}</div>}

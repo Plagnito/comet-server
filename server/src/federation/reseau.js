@@ -37,7 +37,7 @@ function admissible(ip, protocole, autoriserPrive) {
  * @param {{ methode?: string, entetes?: object, corps?: Buffer|string, autoriserPrive?: boolean }} o
  * @returns {Promise<{ statut: number, entetes: object, corps: Buffer }>}
  */
-export function appeler(url, { methode = 'GET', entetes = {}, corps = null, autoriserPrive = false } = {}) {
+export function appeler(url, { methode = 'GET', entetes = {}, corps = null, autoriserPrive = false, reponseMax = LIMITES.reponseMax, delai = LIMITES.delai } = {}) {
   let u;
   try { u = new URL(url); } catch { return Promise.reject(new ErreurReseau('adresse invalide', 'adresse')); }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return Promise.reject(new ErreurReseau('protocole refusé', 'protocole'));
@@ -72,7 +72,7 @@ export function appeler(url, { methode = 'GET', entetes = {}, corps = null, auto
       headers: { ...entetes, ...(charge ? { 'content-length': charge.length } : {}) },
       lookup,
       agent: false,            // pas de connexion persistante entre serveurs : rien ne traîne
-      timeout: LIMITES.delai,
+      timeout: delai,
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400) {
         res.resume();
@@ -81,7 +81,7 @@ export function appeler(url, { methode = 'GET', entetes = {}, corps = null, auto
       const morceaux = []; let taille = 0;
       res.on('data', (m) => {
         taille += m.length;
-        if (taille > LIMITES.reponseMax) { req.destroy(new ErreurReseau('réponse trop volumineuse', 'taille')); return; }
+        if (taille > reponseMax) { req.destroy(new ErreurReseau('réponse trop volumineuse', 'taille')); return; }
         morceaux.push(m);
       });
       res.on('end', () => resolve({ statut: res.statusCode, entetes: res.headers, corps: Buffer.concat(morceaux) }));
