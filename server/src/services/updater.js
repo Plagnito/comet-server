@@ -42,7 +42,10 @@ function applyUpdate() {
   sh(`git fetch "${url}" ${BRANCH}`, repoRoot);
   sh('git reset --hard FETCH_HEAD', repoRoot);
   sh(`"${NPM}" install --omit=dev`, join(repoRoot, 'server'));
-  sh(`"${NPM}" install`, join(repoRoot, 'client'));
+  // --include=dev : le client se construit ici avec vite (dépendance de développement). Avec
+  // NODE_ENV=production, `npm install` l'omettrait et le build échouerait (vécu le 22/11/2026).
+  // client/.npmrc porte la même consigne pour un superviseur encore en ancienne version.
+  sh(`"${NPM}" install --include=dev`, join(repoRoot, 'client'));
   // Build via node directement (évite « vite: Permission denied » si le bit +x manque)
   sh(`"${process.execPath}" node_modules/vite/bin/vite.js build`, join(repoRoot, 'client'));
 }

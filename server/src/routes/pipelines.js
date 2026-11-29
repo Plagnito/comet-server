@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 
+import { adresseEnregistree } from '../services/address-reservation.js';
 const router = Router();
 router.use(authRequired);
 
@@ -23,7 +24,7 @@ function scopedPipeline(id, u) {
 function emailToId(raw) {
   let e = String(raw || '').trim().toLowerCase();
   if (!e) return null;
-  if (!e.includes('@')) e = `${e}@comet.mail`;
+  e = adresseEnregistree(e); // nom nu ou adresse maison (crymios.mail = comet.mail)
   return db.prepare('SELECT id FROM users WHERE email = ?').get(e)?.id || null;
 }
 const userView = (id) => (id ? db.prepare('SELECT id, email, display_name AS displayName, avatar_color AS avatarColor FROM users WHERE id = ?').get(id) : null);

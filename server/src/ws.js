@@ -9,6 +9,7 @@ import { JWT_SECRET as SECRET } from './config.js';
 import { db } from './db.js';
 import { userForSession } from './auth.js';
 import { visiblesPar, audienceDe, ontEchange, orgDe, voit } from './services/visibilite.js';
+import { accueillirTunnel, accueillirCanal, signalerBox, definirNotificateur } from './services/box.js';
 
 // Taille maximale d'un message WebSocket (une offre SDP fait quelques Ko) et débit
 // maximal par socket : au-delà, les messages sont ignorés.
@@ -154,12 +155,28 @@ function remove(userId, ws) {
 }
 
 export const isOnline = (userId) => [...(clients.get(userId) || [])].some(liveSession);
+/**
+ * Le compte peut-il recevoir une pièce jointe en PAIR-À-PAIR, sans copie de secours au serveur ?
+ * Seulement si toutes ses sessions vivantes savent le faire (l'application web l'annonce par
+ * `p2p: true` à l'authentification) : Android et les clients qui ne l'annoncent pas n'ont que
+ * le secours. Un compte ouvert à la fois sur le web et sur Android lira peut-être sur son
+ * téléphone : il lui faut la copie. Dans le doute, on répond non — le secours arrive toujours.
+ */
+export const joignableEnPairAPair = (userId) => {
+  const vivantes = [...(clients.get(userId) || [])].filter(liveSession);
+  return vivantes.length > 0 && vivantes.every((ws) => ws.pairAPair === true);
+};
 export const onlineUserIds = () => [...clients.keys()].filter(isOnline);
 
 // Types d'événements qui méritent une NOTIFICATION BUREAU quand Comet est fermé.
 const PUSHABLE = new Set(['mail:new', 'mail:ext']);
 
+definirNotificateur((userId, obj) => notifyUser(userId, obj));
+
 export function notifyUser(userId, obj) {
+  // La box maison du compte relève aussitôt ce qui vient de changer dans la boîte,
+  // plutôt qu'à son prochain passage.
+  if (typeof obj?.type === 'string' && obj.type.startsWith('mail:')) signalerBox(userId);
   const set = clients.get(userId);
   const live = set && [...set].some(liveSession);
   if (live) {
@@ -188,14 +205,27 @@ function annoncerPresence(userId, online) {
 // Relais de signalisation des pièces jointes en pair-à-pair : seulement entre deux comptes
 // qui ont échangé du courrier ou qui se voient (même organisation, canal commun). Le
 // verdict est gardé par socket : une offre WebRTC envoie des dizaines de candidats.
+// Recalculé à CHAQUE signal (F-EF0C07). Un cache par socket gardait le premier verdict
+// pour toute la vie de la connexion : un compte retiré de l'organisation restait joignable
+// par un socket déjà ouvert, et un lien créé après coup restait refusé. Les deux requêtes
+// sont préparées et indexées, et le débit des messages est déjà borné (debitDepasse).
 function rtcAutorise(ws, to) {
-  const cache = ws.rtcOk || (ws.rtcOk = new Map());
-  if (!cache.has(to)) cache.set(to, ontEchange(ws.userId, to) || voit(ws.userId, to));
-  return cache.get(to);
+  return ontEchange(ws.userId, to) || voit(ws.userId, to);
 }
 
 export function attachWebSocket(server) {
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: TAILLE_MAX_MESSAGE });
+  // Un seul répartiteur d'`upgrade` pour tout le serveur. Deux WebSocketServer attachés
+  // chacun au serveur HTTP ne cohabitent pas : celui dont le chemin ne correspond pas
+  // répond 400 et détruit la connexion destinée à l'autre (ws, `shouldHandle`).
+  const wss = new WebSocketServer({ noServer: true, maxPayload: TAILLE_MAX_MESSAGE });
+  server.on('upgrade', (req, socket, head) => {
+    let chemin = '';
+    try { chemin = new URL(req.url, 'http://x').pathname; } catch { /* adresse illisible */ }
+    if (chemin === '/ws') wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    else if (chemin === '/api/box/tunnel') accueillirTunnel(req, socket, head);
+    else if (chemin === '/api/box/canal') accueillirCanal(req, socket, head);
+    else socket.destroy();
+  });
 
   wss.on('connection', (ws, req) => {
     // Une trame invalide ou trop grosse (maxPayload) fait émettre « error » au socket.
@@ -219,7 +249,10 @@ export function attachWebSocket(server) {
       clearTimeout(delai);
       ws.authEnAttente = false;
       let token = null;
-      try { const m = JSON.parse(raw.toString()); if (m && m.type === 'auth' && typeof m.token === 'string') token = m.token; } catch { /* */ }
+      try {
+        const m = JSON.parse(raw.toString());
+        if (m && m.type === 'auth' && typeof m.token === 'string') { token = m.token; ws.pairAPair = m.p2p === true; }
+      } catch { /* */ }
       if (!token || !authentifier(ws, token)) { ws.close(4001, 'auth'); return; }
       if (ws.isGuest) installerInvite(ws); else installerCompte(ws);
     });

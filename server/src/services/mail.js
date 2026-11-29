@@ -4,6 +4,13 @@ import { db } from '../db.js';
 import { notifyUser } from '../ws.js';
 import { applyRules } from './rules.js';
 
+// Le parent d'une réponse, s'il est dans la boîte de `userId` ; sinon null (nouveau fil).
+export function parentAutorise(userId, inReplyTo) {
+  const id = Number(inReplyTo);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  return db.prepare('SELECT 1 FROM mail_items WHERE user_id = ? AND message_id = ?').get(userId, id) ? id : null;
+}
+
 /**
  * Livre un message à l'intérieur de Comet (messagerie interne).
  * @param {object} p

@@ -6,6 +6,7 @@ import { JWT_SECRET } from '../config.js';
 import { verifyTotp } from './totp.js';
 import { AppError } from '../util/errors.js';
 import { assertProofAllowed, failedProof, clearProofFailures } from './auth-attempts.js';
+import { consommerAssertion } from './passkeys.js';
 
 const denied = () => new AppError('Vérifiez votre mot de passe actuel et votre facteur de sécurité.', { status: 403, code: 'reauth_required' });
 const pendingHash = (user) => createHash('sha256').update(user.pending_totp_secret || '').digest('hex');
@@ -52,7 +53,10 @@ export function securityChange(req, mutation, { proof = 'password-factor', valid
       const factorNeeded = user.totp_enabled && proof !== 'initial-keys';
       const factorOnly = proof === 'recovery-reset' && user.totp_enabled;
       if (!factorOnly && !passwordOk) throw denied();
+      // Le second facteur : code TOTP, code de secours, ou passkey (vérifiée avant la
+      // transaction par le middleware preuvePasskey, consommée ici).
       if (factorNeeded && !(user.totp_secret && verifyTotp(user.totp_secret, body.currentCode))
+        && !consommerAssertion(req.preuvePasskey, user.id)
         && !consumeRecoveryCode(user, body.currentCode)) throw denied();
     }
     const data = mutation(user);

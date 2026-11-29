@@ -17,7 +17,9 @@ export function connectRealtime(token, handlers = {}) {
     // le premier message, dès l'ouverture.
     ws = new WebSocket(`${proto}://${location.host}/ws`);
     const socket = ws;
-    socket.onopen = () => { try { socket.send(JSON.stringify({ type: 'auth', token: usedToken })); } catch {} };
+    // `p2p` : cet onglet sait recevoir une pièce jointe en pair-à-pair. Le serveur en déduit
+    // qu'on peut se passer du relais chiffré pour ce compte (ws.js, joignableEnPairAPair).
+    socket.onopen = () => { try { socket.send(JSON.stringify({ type: 'auth', token: usedToken, p2p: true })); } catch {} };
     socket.onmessage = (e) => {
       if (current !== generation) return;
       let m; try { m = JSON.parse(e.data); } catch { return; }

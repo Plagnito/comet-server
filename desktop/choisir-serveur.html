@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
-  <title>Comet — choisir le serveur</title>
+  <title>Crymios — choisir le serveur</title>
   <style>
     :root { color-scheme: dark; --fond: #0b1120; --carte: #121a2e; --ligne: #263049; --texte: #e6e9f2; --doux: #9aa3b8; --accent: #5b6cff; --erreur: #f87171; --ok: #4ade80; }
     * { box-sizing: border-box; }
@@ -40,9 +40,9 @@
   </div>
   <main>
     <form class="carte" id="formulaire">
-      <div class="marque"><span>&#10022;</span> Comet</div>
+      <div class="marque"><span>&#10022;</span> Crymios</div>
       <h1>Choisir votre serveur</h1>
-      <p>Comet se connecte au serveur de votre choix : celui de votre organisation, d'un proche, ou le vôtre.</p>
+      <p>Crymios se connecte au serveur de votre choix : celui de votre organisation, d'un proche, ou le vôtre.</p>
       <label for="adresse">Adresse du serveur</label>
       <input id="adresse" placeholder="comet.mon-domaine.fr" autocomplete="url" spellcheck="false" autofocus />
       <div class="actions">
@@ -52,7 +52,7 @@
       <div class="etat" id="etat" role="status"></div>
       <button type="button" class="retour" id="retour">Revenir au serveur actuel</button>
       <div class="aide">
-        L'adresse est vérifiée avant d'être retenue : elle doit répondre comme un serveur Comet,
+        L'adresse est vérifiée avant d'être retenue : elle doit répondre comme un serveur Crymios,
         en <b>https</b> (le http n'est accepté que sur le réseau local). Vous pourrez en changer
         plus tard dans Paramètres.
       </div>
@@ -78,7 +78,7 @@
       occupe(true); etat('Vérification…');
       const r = await bureau.serveur.tester($('adresse').value).catch(() => ({ ok: false, raison: 'Vérification impossible.' }));
       occupe(false);
-      etat(r.ok ? `Serveur Comet trouvé : ${r.origine}` : r.raison, r.ok ? 'ok' : 'erreur');
+      etat(r.ok ? `Serveur Crymios trouvé : ${r.origine}` : r.raison, r.ok ? 'ok' : 'erreur');
     };
 
     $('formulaire').onsubmit = async (e) => {

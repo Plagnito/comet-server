@@ -10,6 +10,8 @@ import { authRequired } from '../auth.js';
 import { createWebSeedTorrentFromFile } from '../services/torrent.js';
 import { blobPath, torrentPath, validTransferId, UPLOAD_LIMITS, reserveTransfer, completeTransfer, releaseTransfer, storageError } from '../services/attachment-storage.js';
 
+import { adresseEnregistree } from '../services/address-reservation.js';
+import { baseUrl } from '../util/adresse-publique.js';
 const router = Router();
 router.use((req, res, next) => {
   // Refuser les alias sur toutes les routes, sans retirer de caractères.
@@ -22,7 +24,7 @@ router.use((req, res, next) => {
 
 // Base publique ABSOLUE (mêmes règles que le reste du serveur) : les URL du torrent
 // et du web-seed DOIVENT être joignables par un client BitTorrent/HTTP, sans auth.
-const baseUrlFor = (req) => (process.env.COMET_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+const baseUrlFor = baseUrl; // adresse sous laquelle on nous a appelés, si elle est déclarée (util/adresse-publique.js)
 
 // Registre des « transferts volumineux » : fichiers > 50 Mo hébergés NON chiffrés sur le
 // serveur (le web-seed sert un fichier UTILISABLE). Isolé du flux E2EE : table dédiée,
@@ -64,6 +66,22 @@ function countDownload(transferId) {
   } catch {}
 }
 
+// Téléchargements complets EN COURS, par transfert. Un téléchargement n'est compté qu'une fois
+// sa réponse entièrement écrite (« full-responses-only ») ; sans cette réservation, une requête
+// arrivée pendant qu'un autre téléchargement se termine passait encore le plafond (vu le 23/11 :
+// avec un plafond de 2, un troisième téléchargement rapide était servi).
+const enCours = new Map();
+function placeLibre(transferId) {
+  const row = db.prepare('SELECT downloads, max_downloads FROM large_transfers WHERE transfer_id = ?').get(transferId);
+  if (!row) return false;
+  return !(row.max_downloads > 0 && row.downloads + (enCours.get(transferId) || 0) >= row.max_downloads);
+}
+const reserver = (transferId) => enCours.set(transferId, (enCours.get(transferId) || 0) + 1);
+function liberer(transferId) {
+  const n = (enCours.get(transferId) || 1) - 1;
+  if (n > 0) enCours.set(transferId, n); else enCours.delete(transferId);
+}
+
 // Sert un blob depuis le disque en STREAM, avec support des requêtes Range (206).
 // Range = trafic pièce-à-pièce (torrent) → jamais compté. Réponse 200 complète =
 // téléchargement direct → nom de fichier + comptage (si `count`).
@@ -92,9 +110,16 @@ function streamBlob(req, res, { path, filename, mimetype, count, transferId }) {
     return createReadStream(path, { start, end }).pipe(res);
   }
 
+  if (count && transferId) {
+    // Plafond atteint, téléchargements en cours compris : même réponse qu'un transfert purgé.
+    if (!placeLibre(transferId)) { res.removeHeader('Content-Disposition'); return res.status(404).json({ error: 'Indisponible' }); }
+    reserver(transferId);
+    // La réservation est rendue à la fermeture ; elle ne devient un téléchargement compté que
+    // si la réponse a été écrite en entier (un téléchargement interrompu ne consomme rien).
+    res.on('close', () => { liberer(transferId); if (res.writableFinished) countDownload(transferId); });
+  }
   res.setHeader('Content-Length', total); // Content-Disposition déjà posé plus haut (206 comprise)
   createReadStream(path).pipe(res);
-  if (count && transferId) res.on('close', () => { if (res.writableFinished) countDownload(transferId); });
 }
 
 // Purge des transferts volumineux expirés (rétention). Appelée périodiquement.
@@ -109,7 +134,7 @@ export function sweepLargeTransfers() {
 function emailToId(raw) {
   let e = String(raw || '').trim().toLowerCase();
   if (!e) return null;
-  if (!e.includes('@')) e = `${e}@comet.mail`;
+  e = adresseEnregistree(e); // nom nu ou adresse maison (crymios.mail = comet.mail)
   return db.prepare('SELECT id FROM users WHERE email = ?').get(e)?.id || null;
 }
 
@@ -185,9 +210,11 @@ async function receiveUpload(req, res, transferId, maxBytes, prepare) {
 router.post('/', authRequired, async (req, res) => {
   const transferId = req.get('X-Transfer-Id');
   const iv = String(req.get('X-IV') || '').trim();
-  let filename = 'fichier';
-  try { filename = decodeURIComponent(req.get('X-Filename') || '').slice(0, 255) || 'fichier'; } catch {}
-  const mimetype = String(req.get('X-Mimetype') || 'application/octet-stream').slice(0, 120);
+  // Nom et type NON gardés, quoi que dise le client : ils voyagent chiffrés dans le message, et
+  // le serveur n'a qu'un blob à rendre. Un ancien client les envoie encore en clair (X-Filename,
+  // X-Mimetype) : on les ignore plutôt que de les écrire en base à côté du blob chiffré.
+  const filename = 'fichier';
+  const mimetype = 'application/octet-stream';
   const size = Number(req.get('X-Size') || 0);
   const to = String(req.get('X-To') || '').split(',').map((x) => x.trim()).filter(Boolean);
   const recipients = [...new Set(to.map(emailToId).filter(Boolean))];

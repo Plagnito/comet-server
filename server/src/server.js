@@ -42,14 +42,28 @@ import sharedRoutes from './routes/shared.js';
 import assistantRoutes from './routes/assistant.js';
 import appConfigRoutes from './routes/appconfig.js';
 import confRoutes from './routes/conf.js';
+import gestionRoutes from './routes/gestion.js';
 import appareilRoutes from './routes/appareils.js';
+import boxRoutes from './routes/box.js';
+import depotRoutes, { relaisBox } from './routes/depot.js';
+import { depotActif, purgerDepot } from './services/depot.js';
+import inviteRoutes from './routes/invites.js';
+import orgMailRoutes from './routes/orgmail.js';
+import entreprisesRoutes from './routes/entreprises.js';
 import { startMailSync } from './services/mailbridge.js';
 import { startOutboxSender } from './services/outbox.js';
 import { startScheduledSender } from './services/scheduled.js';
 import { startSnoozeWaker } from './services/snooze.js';
+import { startRetentionSweeper } from './services/categories.js';
+import categoryRoutes from './routes/categories.js';
+import conservationRoutes from './routes/conservation.js';
+import archiveRoutes from './routes/archive.js';
+import { demarrerConservation } from './services/conservation.js';
 import { demarrerPurge } from './services/remisedirecte.js';
 import federationRoutes, { wellKnown, entreServeurs } from './routes/federation.js';
 import { demarrerFile as demarrerFileFederation } from './federation/service.js';
+import { redirectionNom } from './middleware/redirection-nom.js';
+import { adressesPubliques } from './util/adresse-publique.js';
 
 // Un état potentiellement corrompu ne doit plus traiter de requêtes. Le
 // superviseur (Docker restart / systemd) prend en charge le redémarrage.
@@ -64,6 +78,9 @@ const HOST = process.env.HOST || '0.0.0.0';
 const app = express();
 // Défaut : aucun proxy. Seules les IP/CIDR explicitement configurées sont fiables.
 app.set('trust proxy', TRUST_PROXY);
+// Les pages demandées sous l'ancien nom (comet.plagnito.com) vont vers l'adresse principale ;
+// inactif sans COMET_REDIRIGER_DEPUIS. Jamais l'API, ni l'application de bureau.
+app.use(redirectionNom);
 
 // ── En-têtes de sécurité (helmet) ───────────────────────────────────────────
 // Scripts légitimes autorisés par nonce ; styles React et popups OAuth préservés.
@@ -83,6 +100,8 @@ const stripSlash = (s) => String(s || '').replace(/\/+$/, '');
 const allowedOrigins = new Set(
   [
     process.env.COMET_BASE_URL,
+    // COMET_AUTRES_ADRESSES : un ancien nom du même serveur y compris.
+    ...adressesPubliques(),
     ...String(process.env.COMET_ALLOWED_ORIGINS || '')
       .split(',')
       .map((s) => s.trim()),
@@ -139,7 +158,8 @@ const authLimiter = rateLimit({
   message: { error: 'Trop de tentatives. Réessayez plus tard.' },
 });
 app.use(['/api/auth/login', '/api/auth/register', '/api/auth/2fa/verify', '/api/auth/2fa/setup', '/api/auth/2fa/enable',
-  '/api/auth/2fa/disable', '/api/auth/reset-password', '/api/auth/set-password', '/api/auth/keys'], authLimiter);
+  '/api/auth/2fa/disable', '/api/auth/reset-password', '/api/auth/set-password', '/api/auth/keys',
+  '/api/auth/kdf-upgrade'], authLimiter);
 
 // Limiteur dédié sur l'échange de code d'appairage d'extension : empêche tout
 // brute-force du code (en plus de son entropie 128 bits et de son expiration).
@@ -186,11 +206,27 @@ app.use('/api/download', downloadRoutes);
 app.use('/api/accounts', accountRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/rules', ruleRoutes);
+app.use('/api/categories', categoryRoutes);
+app.use('/api/conservation', conservationRoutes);
+app.use('/api/archive', archiveRoutes);
 app.use('/api/shared', sharedRoutes);
 app.use('/api/assistant', assistantRoutes);
 app.use('/api/app-config', appConfigRoutes);
 app.use('/api/conf', confRoutes);
+app.use('/api/gestion', gestionRoutes);
 app.use('/api/appareils', appareilRoutes);
+// Relais de dépôt d'une box (étape 3) : AVANT /api/box, dont le routeur exige une session.
+if (depotActif()) app.use('/api/box/relais', relaisBox);
+app.use('/api/box', boxRoutes);
+// Dépôt opaque (box maison, étape 3) : désactivé par défaut, en attente de contre-expertise
+// (recherche ECLIPSE-16). Sans le drapeau, ces adresses n'existent pas.
+if (depotActif()) {
+  app.use('/api/depot/v1', depotRoutes);
+  setInterval(() => { try { purgerDepot(); } catch (e) { console.error('dépôt : purge', e.message); } }, 60 * 60_000).unref();
+}
+app.use('/api/invites', inviteRoutes);
+app.use('/api/org-mail', orgMailRoutes);
+app.use('/api/entreprises', entreprisesRoutes);
 app.use('/api/templates', templateRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api/federation', federationRoutes);
@@ -243,11 +279,14 @@ if (isMain) {
   startScheduledSender();
   // Réveil des messages reportés (snooze)
   startSnoozeWaker();
+  // Conservation des catégories de courrier (suppression / déplacement après N jours)
+  startRetentionSweeper();
+  demarrerConservation();
   // File d'envoi vers les autres serveurs Comet (no-op sans COMET_DOMAINE)
   demarrerFileFederation();
 
   const server = app.listen(PORT, HOST, () => {
-    console.log(`✦ Comet → http://${HOST}:${PORT}`);
+    console.log(`✦ Crymios → http://${HOST}:${PORT}`);
   });
   attachWebSocket(server); // temps réel + signaling P2P sur /ws
 }

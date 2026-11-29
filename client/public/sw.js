@@ -3,7 +3,7 @@
 //   - navigations (HTML)  → network-first, repli sur la dernière coque en cache (hors-ligne)
 //   - /assets/* (hachés)  → cache-first (immuables, le nom change à chaque build)
 //   - /api, /ws           → JAMAIS interceptés (toujours le réseau)
-const CACHE = 'comet-shell-v2';
+const CACHE = 'comet-shell-v3';
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
@@ -59,7 +59,7 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = {}; }
-  const title = d.title || 'Comet';
+  const title = d.title || 'Crymios';
   const opts = {
     body: d.body || 'Nouveau message.',
     icon: '/icon-192.png',

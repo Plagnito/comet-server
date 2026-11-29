@@ -59,6 +59,38 @@ export function status(userId) {
   };
 }
 
+// ── Où le serveur accepte d'envoyer (SSRF) ──────────────────────────────────
+// L'`endpoint` est fourni par le navigateur, donc par n'importe quel compte : c'est NOTRE
+// serveur qui y envoie un POST HTTPS à chaque courrier reçu. Sans garde, un compte lui
+// faisait viser la box, une autre machine du réseau ou un service local, à volonté (il
+// suffit de s'écrire à soi-même), et la suppression des abonnements qui répondent 404/410
+// servait d'oracle pour sonder ces hôtes.
+//
+// Un vrai abonnement Web Push pointe TOUJOURS vers le service de push du navigateur. On
+// n'accepte donc que ces services-là, en HTTPS sur le port standard. Un filtrage
+// d'adresses IP ne suffirait pas : c'est la bibliothèque web-push qui résout le nom, et
+// le contrôle et la connexion ne verraient pas forcément la même adresse.
+// COMET_PUSH_HOTES_SUPPLEMENTAIRES (liste séparée par des virgules) ajoute un service
+// auto-hébergé (par ex. un distributeur UnifiedPush), sous la responsabilité de l'admin.
+const SERVICES_PUSH = [
+  'fcm.googleapis.com', 'android.googleapis.com',            // Chrome, Edge (Android), Brave, Opera…
+  'updates.push.services.mozilla.com', 'push.services.mozilla.com', // Firefox
+  '.notify.windows.com',                                      // Edge (Windows)
+  'web.push.apple.com', '.push.apple.com',                     // Safari
+];
+const servicesAdmis = () => [
+  ...SERVICES_PUSH,
+  ...String(process.env.COMET_PUSH_HOTES_SUPPLEMENTAIRES || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+];
+
+export function endpointAdmis(endpoint) {
+  let u;
+  try { u = new URL(String(endpoint || '')); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return false;
+  const hote = u.hostname.toLowerCase();
+  return servicesAdmis().some((s) => (s.startsWith('.') ? hote.endsWith(s) && hote.length > s.length : hote === s));
+}
+
 // L'abonnement est identifié par son `endpoint` (unique par navigateur+appareil).
 // Idempotent : se réabonner depuis le même navigateur ne crée pas de doublon.
 export function subscribe(userId, sub) {
@@ -66,6 +98,9 @@ export function subscribe(userId, sub) {
   const p256dh = String(sub?.keys?.p256dh || '');
   const auth = String(sub?.keys?.auth || '');
   if (!endpoint || !p256dh || !auth) return { ok: false, error: 'Abonnement incomplet.' };
+  if (endpoint.length > 2048 || !endpointAdmis(endpoint)) {
+    return { ok: false, error: 'Service de notifications non reconnu.', code: 'push_endpoint_refuse' };
+  }
   db.prepare(`INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)
               ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`)
     .run(userId, endpoint, p256dh, auth);
@@ -86,6 +121,9 @@ export async function pushToUser(userId, payload) {
   const body = JSON.stringify(payload || {});
   let sent = 0, dropped = 0;
   await Promise.all(subs.map(async (s) => {
+    // Un abonnement enregistré AVANT la garde peut viser n'importe quoi : il est retiré
+    // sans qu'aucune requête ne parte.
+    if (!endpointAdmis(s.endpoint)) { db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(s.id); dropped++; return; }
     try {
       await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, body, { TTL: 3600 });
       sent++;
@@ -102,7 +140,7 @@ export async function pushToUser(userId, payload) {
 export function newMailPayload(kind) {
   return {
     type: 'mail',
-    title: 'Comet — nouveau message',
+    title: 'Crymios — nouveau message',
     body: kind === 'ext' ? 'Un message est arrivé dans une boîte externe.' : 'Vous avez reçu un courrier chiffré.',
     tag: 'comet-mail',
     url: '/',

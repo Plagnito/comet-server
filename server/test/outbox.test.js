@@ -44,6 +44,16 @@ describe('outbox', () => {
     expect(row.attempts).toBe(1);
   });
 
+  it('accès au compte perdu : échoue tout de suite, sans 40 min de tentatives inutiles', async () => {
+    sendMailMock.mockRejectedValue(Object.assign(new Error('Google a retiré l’accès de Comet à ce compte'), { definitif: true }));
+    const id = enqueueMail(accountId, userId, { to: 'x@y.z', text: 'yo' });
+    await runOutboxTick();
+    const row = db.prepare('SELECT * FROM mail_outbox WHERE id = ?').get(id);
+    expect(row.status).toBe('failed');
+    expect(row.attempts).toBe(1);
+    expect(row.last_error).toMatch(/retiré l’accès/);
+  });
+
   it('retente avec back-off puis échoue après le nombre max de tentatives', async () => {
     sendMailMock.mockRejectedValue(new Error('SMTP down'));
     const id = enqueueMail(accountId, userId, { to: 'x@y.z', text: 'yo' });

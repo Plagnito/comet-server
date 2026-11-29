@@ -91,8 +91,14 @@ async function tokenRequest(provider, params) {
   const p = PROVIDERS[provider];
   const body = new URLSearchParams({ client_id: p.clientId(), client_secret: p.clientSecret(), ...params });
   const r = await fetch(p.tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error_description || j.error || 'échange de jeton refusé');
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    // Le CODE (`invalid_grant`…) compte plus que le libellé : c'est lui qui distingue
+    // une autorisation définitivement perdue d'une panne passagère du fournisseur.
+    const e = new Error(j.error_description || j.error || 'échange de jeton refusé');
+    e.code = j.error || null; e.status = r.status;
+    throw e;
+  }
   return j; // { access_token, refresh_token?, expires_in }
 }
 export const exchangeCode = (provider, code, redirectUri) =>

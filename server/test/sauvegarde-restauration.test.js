@@ -3,8 +3,9 @@
 // pièces jointes, sauvegarde altérée refusée, données existantes protégées.
 import { describe, it, expect, afterAll } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { sauvegarder } from '../../scripts/sauvegarde.mjs';
 import { restaurer, verifierSauvegarde } from '../../scripts/restauration.mjs';
@@ -99,4 +100,68 @@ describe('sauvegarde et restauration', () => {
     writeFileSync(join(s, 'manifeste.json'), JSON.stringify(m));
     expect(() => verifierSauvegarde(s)).toThrow(/refusé/);
   });
+  it('refuse les fichiers non déclarés et les liens symboliques, même si les empreintes déclarées sont valides', () => {
+    const src = instance();
+    const db = new DatabaseSync(src.base); db.exec('CREATE TABLE t (x);'); db.close();
+    const sauvegarde = join(neuf('inventaire'), 'lot');
+    sauvegarder({ destination: sauvegarde, env: src.env });
+    const d = join(sauvegarde, 'pieces-jointes');
+    mkdirSync(d);
+    const extra = join(d, 'cache.bin');
+    writeFileSync(extra, 'pas dans le manifeste');
+    expect(() => verifierSauvegarde(sauvegarde)).toThrow(/non déclaré/);
+    rmSync(extra);
+
+    const lien = join(d, 'lien.bin');
+    symlinkSync(join(sauvegarde, 'comet.db'), lien);
+    expect(() => verifierSauvegarde(sauvegarde)).toThrow(/Entrée non autorisée/);
+    rmSync(lien);
+    expect(verifierSauvegarde(sauvegarde).fichiers).toHaveLength(1);
+  });
+
+  it('ne crée pas de manifeste valide si les pièces jointes contiennent un lien symbolique', () => {
+    const src = instance();
+    const db = new DatabaseSync(src.base); db.exec('CREATE TABLE t (x);'); db.close();
+    mkdirSync(src.env.COMET_ATTACHMENTS_DIR, { recursive: true });
+    symlinkSync(src.base, join(src.env.COMET_ATTACHMENTS_DIR, 'lien.bin'));
+    const sauvegarde = join(neuf('lien-source'), 'lot');
+    expect(() => sauvegarder({ destination: sauvegarde, env: src.env })).toThrow(/lien symbolique/);
+    expect(existsSync(join(sauvegarde, 'manifeste.json'))).toBe(false);
+  });
+
+  it('refuse les chemins Windows, doublons et métadonnées invalides avant toute copie', () => {
+    const src = instance();
+    const db = new DatabaseSync(src.base); db.exec('CREATE TABLE t (x);'); db.close();
+    const sauvegarde = join(neuf('chemins-plateformes'), 'lot');
+    sauvegarder({ destination: sauvegarde, env: src.env });
+    const p = join(sauvegarde, 'manifeste.json');
+    const sain = JSON.parse(readFileSync(p, 'utf8'));
+    const verifierAvec = (fichiers) => {
+      writeFileSync(p, JSON.stringify({ ...sain, fichiers }));
+      return () => verifierSauvegarde(sauvegarde);
+    };
+    const autre = { chemin: 'pieces-jointes\\..\\..\\etc\\passwd', taille: 0, sha256: '0'.repeat(64) };
+    expect(verifierAvec([...sain.fichiers, autre])).toThrow(/Chemin refusé/);
+    expect(verifierAvec([sain.fichiers[0], sain.fichiers[0]])).toThrow(/en double/);
+    expect(verifierAvec([{ ...sain.fichiers[0], taille: -1 }])).toThrow(/Métadonnées invalides/);
+    writeFileSync(p, JSON.stringify(sain));
+    expect(verifierSauvegarde(sauvegarde).fichiers).toHaveLength(1);
+  });
+
+  it('refuse une restauration si un service répond en HTTP 503 sur le port du serveur', async () => {
+    const src = instance();
+    const db = new DatabaseSync(src.base); db.exec('CREATE TABLE t (x);'); db.close();
+    const sauvegarde = join(neuf('serveur-actif'), 'lot');
+    sauvegarder({ destination: sauvegarde, env: src.env });
+    const serveur = createServer((_req, res) => { res.writeHead(503); res.end('maintenance'); });
+    await new Promise((resolve) => serveur.listen(0, '127.0.0.1', resolve));
+    try {
+      const dst = instance();
+      await expect(restaurer({ source: sauvegarde, env: dst.env, port: serveur.address().port })).rejects.toThrow(/serveur Comet répond/);
+      expect(existsSync(dst.base)).toBe(false);
+    } finally {
+      await new Promise((resolve) => serveur.close(resolve));
+    }
+  });
+
 });

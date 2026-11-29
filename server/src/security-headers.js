@@ -1,11 +1,12 @@
 import helmet from 'helmet';
 import { randomBytes } from 'node:crypto';
 import { requestHost } from './util/proxy.js';
+import { baseUrl } from './util/adresse-publique.js';
 
 const nonce = (_req, res) => `'nonce-${res.locals.scriptNonce}'`;
 const websocketOrigin = (req) => {
   try {
-    const url = new URL(process.env.COMET_BASE_URL || `${req.protocol}://${requestHost(req)}`);
+    const url = new URL(baseUrl(req)); // l'adresse sous laquelle on nous a appelés, si elle est déclarée
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     return url.origin;
   } catch { return "'self'"; }

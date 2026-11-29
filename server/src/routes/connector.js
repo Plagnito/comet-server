@@ -6,7 +6,7 @@ import { db, SYSTEM_EMAIL } from '../db.js';
 import { authRequired } from '../auth.js';
 import { deliverMessage } from '../services/mail.js';
 import { notifyUser } from '../ws.js';
-import { aiProviderState } from './assistant.js';
+import { aiProviderState, effacerQuestion } from './assistant.js';
 import {
   DROITS, creerCle, verifierCle, journaliser, listerCles, revoquerCle, revoquerToutes, journal, cleActive,
 } from '../services/cles-connecteur.js';
@@ -76,7 +76,7 @@ router.post('/process', connectorAuth('visio'), (req, res) => {
         if (sys) deliverMessage({
           senderId: sys.id, to: [...recipients], copyToSender: false,
           subject: `Salle de conférence : ${e.title}`,
-          body: `La salle de conférence pour « ${e.title} » est prête.\n\nOuvrez l'onglet Conférence et rejoignez le salon : ${room}\n\n— Connecteur Comet`,
+          body: `La salle de conférence pour « ${e.title} » est prête.\n\nOuvrez l'onglet Conférence et rejoignez le salon : ${room}\n\n— Connecteur Crymios`,
         });
         announced++;
       } catch { /* ignore */ }
@@ -132,6 +132,9 @@ router.post('/ai/answer', connectorAuth('ia'), (req, res) => {
   if (!j) return res.status(404).json({ error: 'Travail introuvable' });
   if (error) db.prepare("UPDATE ai_jobs SET status = 'error', error = ?, answered_at = datetime('now') WHERE id = ?").run(String(error).slice(0, 500), j.id);
   else db.prepare("UPDATE ai_jobs SET status = 'done', answer = ?, answered_at = datetime('now') WHERE id = ?").run(String(answer || '').slice(0, 20000), j.id);
+  // Contexte chiffré (agent @ia) : la question, faite de messages déchiffrés, n'a plus de
+  // raison d'exister une fois traitée (cf. routes/assistant.js).
+  effacerQuestion(j.id);
   try { notifyUser(j.user_id, { type: 'ai:answer', jobId: j.id }); } catch { /* hors ligne */ }
   res.json({ ok: true });
 });

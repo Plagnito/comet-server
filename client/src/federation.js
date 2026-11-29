@@ -5,7 +5,7 @@
 // clé de serveur-b.fr sur cet appareil (premier contact). Ensuite, si notre propre serveur
 // présentait une AUTRE clé pour serveur-b.fr — sans rotation signée par l'ancienne —
 // l'envoi est refusé : il faudrait soit une rotation légitime, soit une substitution.
-import { verifierEnregistrementCle, suivreRotationsServeur } from './crypto.js';
+import { verifierEnregistrementCle, verifierEnregistrementCleV2, suivreRotationsServeur } from './crypto.js';
 
 const CLE_SERVEURS = 'comet.fed.serveurs';   // domaine → clé Ed25519 retenue
 const CLE_VERIFIES = 'comet.fed.verifies';   // « adresse|clé » → date de vérification
@@ -46,6 +46,12 @@ export async function verifierDestinatairesFederes(destinataires) {
     if (!(await verifierEnregistrementCle(f.enregistrement, cleServeur))) {
       erreurs.push(`${r.email} : la clé n'est pas attestée par ${domaine}. Envoi bloqué.`); continue;
     }
+    // Clé de signature (attestation v2) : notre serveur ne la relaie que vérifiée. Présente
+    // mais fausse ici, c'est lui qui l'a altérée en route. verifierClesDestinataires s'appuie
+    // ensuite sur elle pour contrôler le certificat de la clé de chiffrement.
+    if (f.enregistrement.signature2 !== undefined && !(await verifierEnregistrementCleV2(f.enregistrement, cleServeur))) {
+      erreurs.push(`${r.email} : la clé d'identité n'est pas attestée par ${domaine}. Envoi bloqué.`); continue;
+    }
     serveurs[domaine] = cleServeur;
     if (f.cleChangeeLe && !estVerifie(r.email, r.publicKey)) {
       avertissements.push(`La clé de ${r.email} a changé (${new Date(f.cleChangeeLe + 'Z').toLocaleString()}). Comparez votre numéro de sécurité avant d'écrire quelque chose de sensible.`);
@@ -53,6 +59,33 @@ export async function verifierDestinatairesFederes(destinataires) {
   }
   ecrire(CLE_SERVEURS, serveurs);
   return { erreurs, avertissements };
+}
+
+// Clés de SIGNATURE retenues sur cet appareil, par adresse (docs/signature-auteur.md §4) :
+// la première clé vue avec un message valide, puis plus aucune autre sans accord explicite.
+const CLE_SIGNATURES = 'comet.signatures.retenues';
+export const cleSignatureRetenue = (adresse) => lire(CLE_SIGNATURES)[String(adresse || '').toLowerCase()] || null;
+export function retenirCleSignature(adresse, cle, { remplacer = false } = {}) {
+  if (!adresse || !cle) return;
+  const t = lire(CLE_SIGNATURES);
+  const k = String(adresse).toLowerCase();
+  if (t[k] && !remplacer) return;
+  t[k] = cle;
+  ecrire(CLE_SIGNATURES, t);
+}
+
+// Adresses dont cet appareil a déjà vu la clé de chiffrement CERTIFIÉE par l'identité
+// (docs/confidentialite-persistante.md §2) : si le certificat disparaît ensuite, c'est
+// suspect, et l'envoi demande confirmation.
+const CLE_CERTIFIEES = 'comet.cles.certifiees';
+export const estCertifiee = (adresse) => !!lire(CLE_CERTIFIEES)[String(adresse || '').toLowerCase()];
+export function marquerCertifiee(adresse) {
+  if (!adresse) return;
+  const t = lire(CLE_CERTIFIEES);
+  const k = String(adresse).toLowerCase();
+  if (t[k]) return;
+  t[k] = new Date().toISOString();
+  ecrire(CLE_CERTIFIEES, t);
 }
 
 export const estVerifie = (adresse, cle) => !!lire(CLE_VERIFIES)[`${String(adresse).toLowerCase()}|${cle}`];

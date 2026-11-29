@@ -9,6 +9,7 @@ import { testConnection, syncAccount, closeTransport } from '../services/mailbri
 import { enqueueMail } from '../services/outbox.js';
 import { notifyUser } from '../ws.js';
 import { PROVIDERS, isOAuthProvider, isConfigured, configuredProviders, signState, verifyState, buildAuthUrl, exchangeCode, extractEmail } from '../services/oauth.js';
+import { baseUrl } from '../util/adresse-publique.js';
 
 // Lance une 1ʳᵉ synchro en arrière-plan puis prévient le client (succès OU échec) :
 // la boîte se rafraîchit toute seule et l'erreur éventuelle (last_error) devient
@@ -24,7 +25,7 @@ const router = Router();
 // URI de redirection OAuth. DOIT correspondre EXACTEMENT à celle déclarée chez le
 // fournisseur. En prod (derrière le tunnel), fixez COMET_BASE_URL pour la rendre
 // déterministe ; sinon on la déduit de la requête (pratique en local/localhost).
-const baseUrlFor = (req) => (process.env.COMET_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+const baseUrlFor = baseUrl; // adresse sous laquelle on nous a appelés, si elle est déclarée (util/adresse-publique.js)
 const redirectUriFor = (req, provider) => `${baseUrlFor(req)}/api/accounts/oauth/${provider}/callback`;
 const callbackPage = (title, msg, nonce) => `<!doctype html><meta charset="utf-8"><title>${title}</title>
 <body style="font-family:system-ui;background:#0b1020;color:#e6e9f5;display:grid;place-items:center;height:100vh;margin:0">
@@ -52,7 +53,7 @@ router.get('/oauth/:provider/callback', async (req, res) => {
     const expiry = new Date(Date.now() + (Number(tok.expires_in) || 3600) * 1000).toISOString();
     const existing = db.prepare('SELECT id FROM mail_accounts WHERE user_id = ? AND email = ?').get(st.uid, email);
     if (existing) {
-      db.prepare(`UPDATE mail_accounts SET provider = ?, oauth_refresh = ?, oauth_access = ?, oauth_expiry = ?, enabled = 1, last_error = NULL WHERE id = ?`)
+      db.prepare(`UPDATE mail_accounts SET provider = ?, oauth_refresh = ?, oauth_access = ?, oauth_expiry = ?, enabled = 1, acces_perdu = 0, last_error = NULL WHERE id = ?`)
         .run(provider, seal(tok.refresh_token), seal(tok.access_token), expiry, existing.id);
     } else {
       db.prepare(`INSERT INTO mail_accounts (user_id, email, label, imap_host, imap_port, smtp_host, smtp_port, username, sealed_pass, provider, oauth_refresh, oauth_access, oauth_expiry)
@@ -60,8 +61,9 @@ router.get('/oauth/:provider/callback', async (req, res) => {
         .run(st.uid, email, p.label, p.imapHost, p.imapPort, p.smtpHost, p.smtpPort, email, seal(''), provider, seal(tok.refresh_token), seal(tok.access_token), expiry);
     }
     const acct = db.prepare('SELECT * FROM mail_accounts WHERE user_id = ? AND email = ?').get(st.uid, email);
+    closeTransport(acct.id); // l'ancien transport SMTP portait l'ancien jeton
     firstSync(st.uid, acct); // 1ʳᵉ synchro en arrière-plan + notification client
-    res.send(callbackPage('Compte connecté ✓', `${escapeHtml(email)} est maintenant relié à Comet via ${escapeHtml(p.label)}.`, nonce));
+    res.send(callbackPage('Compte connecté ✓', `${escapeHtml(email)} est maintenant relié à Crymios via ${escapeHtml(p.label)}.`, nonce));
   } catch (e) {
     res.status(502).send(callbackPage('Connexion impossible', escapeHtml(e.message || e), nonce));
   }
@@ -89,6 +91,7 @@ function accountView(a) {
     imapHost: a.imap_host, imapPort: a.imap_port, smtpHost: a.smtp_host, smtpPort: a.smtp_port,
     username: a.username, lastSync: a.last_sync, lastError: a.last_error, unread,
     provider: a.provider || 'imap', oauth: a.provider && a.provider !== 'imap',
+    accesPerdu: !!a.acces_perdu, // l'UI propose alors de reconnecter le compte
   };
 }
 const owned = (id, userId) => db.prepare('SELECT * FROM mail_accounts WHERE id = ? AND user_id = ?').get(id, userId);
@@ -113,12 +116,26 @@ router.post('/', validateBody(mailAccountSchema), async (req, res) => {
   try { await testConnection(cfg); }
   catch (e) { return res.status(400).json({ error: 'Connexion impossible : ' + (e.message || 'identifiants invalides') }); }
 
-  const info = db.prepare(`INSERT INTO mail_accounts (user_id, email, label, imap_host, imap_port, smtp_host, smtp_port, username, sealed_pass)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(req.user.id, email, String(b.label || '').slice(0, 60), cfg.imapHost, cfg.imapPort, cfg.smtpHost, cfg.smtpPort, cfg.username, seal(cfg.password));
-  const account = db.prepare('SELECT * FROM mail_accounts WHERE id = ?').get(info.lastInsertRowid);
+  // Même adresse déjà reliée par mot de passe : on la REMPLACE au lieu d'en créer un
+  // doublon. C'est le chemin de réparation d'un compte dont le mot de passe scellé est
+  // devenu illisible (« ajoutez à nouveau le compte » — cf. messageAccesPerdu).
+  const existing = db.prepare("SELECT id FROM mail_accounts WHERE user_id = ? AND email = ? AND provider = 'imap'").get(req.user.id, email);
+  let accountId;
+  if (existing) {
+    db.prepare(`UPDATE mail_accounts SET label = ?, imap_host = ?, imap_port = ?, smtp_host = ?, smtp_port = ?, username = ?, sealed_pass = ?,
+                enabled = 1, acces_perdu = 0, last_error = NULL WHERE id = ?`)
+      .run(String(b.label || '').slice(0, 60), cfg.imapHost, cfg.imapPort, cfg.smtpHost, cfg.smtpPort, cfg.username, seal(cfg.password), existing.id);
+    closeTransport(existing.id);
+    accountId = existing.id;
+  } else {
+    const info = db.prepare(`INSERT INTO mail_accounts (user_id, email, label, imap_host, imap_port, smtp_host, smtp_port, username, sealed_pass)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(req.user.id, email, String(b.label || '').slice(0, 60), cfg.imapHost, cfg.imapPort, cfg.smtpHost, cfg.smtpPort, cfg.username, seal(cfg.password));
+    accountId = info.lastInsertRowid;
+  }
+  const account = db.prepare('SELECT * FROM mail_accounts WHERE id = ?').get(accountId);
   firstSync(req.user.id, account); // 1ʳᵉ synchro en arrière-plan + notification client
-  res.status(201).json({ account: accountView(account) });
+  res.status(existing ? 200 : 201).json({ account: accountView(account) });
 });
 
 router.delete('/:id', (req, res) => {

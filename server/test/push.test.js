@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import { app } from '../src/server.js';
-import { newMailPayload, status, subscribe, unsubscribe } from '../src/services/push.js';
+import { newMailPayload, status, subscribe, unsubscribe, endpointAdmis, pushToUser } from '../src/services/push.js';
 import { db } from '../src/db.js';
 
 let token, userId;
@@ -55,7 +55,7 @@ describe('abonnements', () => {
   });
 
   it('est idempotent : se réabonner depuis le même navigateur ne duplique pas', () => {
-    const sub = { endpoint: 'https://push.example/idem', keys: { p256dh: 'kkk', auth: 'aaa' } };
+    const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/idem', keys: { p256dh: 'kkk', auth: 'aaa' } };
     expect(subscribe(userId, sub).ok).toBe(true);
     expect(subscribe(userId, sub).ok).toBe(true);
     const n = db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE endpoint = ?').get(sub.endpoint).n;
@@ -65,12 +65,51 @@ describe('abonnements', () => {
   });
 });
 
+describe('le serveur n’envoie qu’aux services de push (SSRF)', () => {
+  // L'endpoint vient du navigateur, donc de n'importe quel compte, et c'est le serveur qui
+  // y envoie un POST à chaque courrier reçu : sans garde, il visait le réseau interne.
+  const cles = { p256dh: 'kkk', auth: 'aaa' };
+  it.each([
+    'https://fcm.googleapis.com/fcm/send/abc',
+    'https://updates.push.services.mozilla.com/wpush/v2/abc',
+    'https://wns2-par02p.notify.windows.com/w/?token=abc',
+    'https://web.push.apple.com/abc',
+  ])('accepte un vrai service : %s', (endpoint) => {
+    expect(endpointAdmis(endpoint)).toBe(true);
+  });
+
+  it.each([
+    'https://127.0.0.1/x', 'https://192.168.1.1/admin', 'https://[::1]/x', 'https://localhost:8443/x',
+    'http://fcm.googleapis.com/fcm/send/abc',        // pas de TLS
+    'https://fcm.googleapis.com:8080/fcm/send/abc',  // autre port
+    'https://fcm.googleapis.com.attaquant.example/x', // suffixe trompeur
+    'https://attaquantnotify.windows.com/x',          // sans le point de séparation
+    'https://user:pass@fcm.googleapis.com/x',
+    'https://push.example/x', 'pas une adresse',
+  ])('refuse : %s', (endpoint) => {
+    expect(endpointAdmis(endpoint)).toBe(false);
+    expect(subscribe(userId, { endpoint, keys: cles })).toMatchObject({ ok: false, code: 'push_endpoint_refuse' });
+  });
+
+  it('un abonnement enregistré avant la garde est purgé à l’envoi, sans requête', async () => {
+    db.prepare('INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)')
+      .run(userId, 'https://10.0.0.1/ancien', 'k', 'a');
+    const r = await pushToUser(userId, newMailPayload('new'));
+    if (status(userId).configured) expect(r.dropped).toBeGreaterThanOrEqual(1);
+    else expect(r.skipped).toBe('non configuré'); // en test sans VAPID : rien ne part de toute façon
+    if (status(userId).configured) {
+      expect(db.prepare("SELECT COUNT(*) AS n FROM push_subscriptions WHERE endpoint = 'https://10.0.0.1/ancien'").get().n).toBe(0);
+    }
+    db.prepare("DELETE FROM push_subscriptions WHERE endpoint = 'https://10.0.0.1/ancien'").run();
+  });
+});
+
 describe('🔐 la charge ne fuit rien', () => {
   it('ne contient ni expéditeur ni objet', () => {
     const p = newMailPayload('new');
     const flat = JSON.stringify(p).toLowerCase();
     expect(flat).not.toMatch(/sophie|marc|@comet\.mail/);
-    expect(p.title).toMatch(/Comet/);
+    expect(p.title).toMatch(/Crymios/);
     expect(p.tag).toBe('comet-mail');            // une seule notification empilée
     expect(newMailPayload('ext').body).toMatch(/externe/);
   });

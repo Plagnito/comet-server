@@ -35,8 +35,15 @@ rebuilt on demand, the second is only useful before the first administrator exis
 2. Put back `server/.env` with the original secrets.
 3. `node scripts/restauration.mjs <backup-folder>`
 
-The restore checks every file against the manifest first and refuses a backup that was
-altered or is incomplete, before writing anything. It refuses to run while a Comet server
+The restore checks every declared file against the manifest, rejects undeclared files,
+unsafe paths and symbolic links, and refuses an altered or incomplete backup before
+writing anything. Backup creation likewise rejects symbolic links in saved data.
+
+**Trust the backup source:** SHA-256 entries in the manifest are consistency checks,
+not a digital signature. Anyone who can modify both the data and `manifeste.json` can
+forge a self-consistent backup. Do not restore backups obtained from untrusted sources.
+
+The restore refuses to run while a Comet server
 answers on its port (`--port`, default `PORT` or 4800), and refuses to overwrite existing
 data unless you add `--remplacer`.
 

@@ -63,6 +63,23 @@ function expireStaleJobs() {
     `UPDATE ai_jobs SET status = 'error', error = ?, answered_at = datetime('now')
       WHERE status IN ('pending', 'claimed') AND created_at <= datetime('now', '-${JOB_TIMEOUT_MIN} minutes')`
   ).run(`Aucune réponse du connecteur IA après ${JOB_TIMEOUT_MIN} minutes — le connecteur tourne-t-il, et avec un fournisseur IA (--ai-url) ?`);
+  balayerContextesChiffres();
+}
+
+// ── Contexte chiffré : rien ne reste sur le serveur après le traitement ─────────
+// L'agent @ia d'un canal envoie les derniers messages du canal, DÉCHIFFRÉS par le
+// client (loi E2EE-COMPUTE : sortie sous consentement nommé, côté client). Le serveur
+// n'est qu'un relais vers le connecteur : il efface la question dès la réponse, la
+// réponse dès que le demandeur l'a lue, et au plus tard une heure après. Avant, ces
+// messages restaient en clair dans ai_jobs indéfiniment, et dans chaque sauvegarde.
+export const effacerQuestion = (id) =>
+  db.prepare("UPDATE ai_jobs SET prompt = '' WHERE id = ? AND contexte_chiffre = 1").run(id);
+const effacerReponse = (id) =>
+  db.prepare('UPDATE ai_jobs SET answer = NULL WHERE id = ? AND contexte_chiffre = 1').run(id);
+export function balayerContextesChiffres() {
+  db.prepare(`UPDATE ai_jobs SET prompt = '' WHERE contexte_chiffre = 1 AND status = 'error' AND prompt <> ''`).run();
+  db.prepare(`UPDATE ai_jobs SET prompt = '', answer = NULL WHERE contexte_chiffre = 1 AND status IN ('done', 'error')
+    AND (prompt <> '' OR answer IS NOT NULL) AND answered_at <= datetime('now', '-1 hour')`).run();
 }
 
 router.use(authRequired);
@@ -84,7 +101,8 @@ router.post('/ask', (req, res) => {
   if (!st.ready) return res.status(503).json({ error: st.reason, state: st.state });
   const prompt = String((req.body && req.body.prompt) || '').trim().slice(0, 4000);
   if (!prompt) return res.status(400).json({ error: 'Question vide' });
-  const info = db.prepare('INSERT INTO ai_jobs (user_id, prompt) VALUES (?, ?)').run(req.user.id, prompt);
+  const contexteChiffre = req.body?.contexteChiffre === true ? 1 : 0;
+  const info = db.prepare('INSERT INTO ai_jobs (user_id, prompt, contexte_chiffre) VALUES (?, ?, ?)').run(req.user.id, prompt, contexteChiffre);
   res.status(201).json({ job: jobView(db.prepare('SELECT * FROM ai_jobs WHERE id = ?').get(info.lastInsertRowid)) });
 });
 
@@ -93,12 +111,16 @@ router.get('/job/:id', (req, res) => {
   expireStaleJobs();
   const j = db.prepare('SELECT * FROM ai_jobs WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!j) return res.status(404).json({ error: 'Introuvable' });
+  // Contexte chiffré : la réponse est remise UNE fois au demandeur, puis effacée.
+  if (j.contexte_chiffre && j.status === 'done') effacerReponse(j.id);
   res.json({ job: jobView(j) });
 });
 
 router.get('/history', (req, res) => {
   expireStaleJobs();
-  const rows = db.prepare('SELECT * FROM ai_jobs WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id);
+  // L'historique est celui des questions posées à l'assistant ; les travaux de l'agent
+  // de canal (contexte chiffré) n'y figurent pas : il n'en reste rien à montrer.
+  const rows = db.prepare('SELECT * FROM ai_jobs WHERE user_id = ? AND contexte_chiffre = 0 ORDER BY id DESC LIMIT 30').all(req.user.id);
   res.json({ ...aiProviderState(), jobs: rows.map(jobView) });
 });
 

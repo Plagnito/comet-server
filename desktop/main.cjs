@@ -12,6 +12,24 @@ const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { origineParmi, sousChemin, lienExterneAutorise, memeFichier, expediteurAutorise } = require('./securite.cjs');
 const { verifierMiseAJour, empreinteFichier } = require('./maj-signee.cjs');
+const { creerGardeInstallation } = require('./maj-installation.cjs');
+const { installerCanalLocal } = require('./canal-local.cjs');
+const { installerArchiveUsb } = require('./archive-usb.cjs');
+const { installerCourrierLocal } = require('./courrier-local.cjs');
+const { rangerAnciensRaccourcis } = require('./raccourcis.cjs');
+
+// L'application s'appelle désormais Crymios, mais son dossier de données garde le nom « Comet ».
+// Electron le déduit du nom du produit : le jour où celui-ci changera, une mise à jour repartirait
+// sinon d'un dossier vide (serveur choisi, verrou, réglages et session locale perdus).
+const ANCIEN_NOM = 'Comet';
+app.setPath('userData', path.join(app.getPath('appData'), ANCIEN_NOM));
+// Même raison pour l'identité Windows de l'app installée : Electron la déduit aussi du nom du
+// produit (« electron.app.Comet »). Elle nomme l'entrée de démarrage automatique (clé Run), le
+// groupe de la barre des tâches et l'expéditeur des notifications. Sans cette ligne, la mise à
+// jour vers « Crymios » laisserait une entrée Run orpheline et dédoublerait le lancement au login.
+// Le fichier lancé garde lui aussi son nom (Comet.exe, `win.executableName`) : les raccourcis
+// renommés par l'installeur et les épingles de la barre des tâches pointent toujours dessus.
+if (app.isPackaged && process.platform === 'win32') app.setAppUserModelId(`electron.app.${ANCIEN_NOM}`);
 
 // Serveur par défaut quand l'utilisateur n'en a choisi aucun. Vide = écran de choix.
 const SERVEUR_DEFAUT = '';
@@ -100,7 +118,7 @@ async function testerServeur(origine) {
     clearTimeout(t);
     if (!r.ok) return { ok: false, raison: `Le serveur a répondu ${r.status}.` };
     const j = await r.json().catch(() => null);
-    if (!j || j.app !== 'comet') return { ok: false, raison: "Cette adresse répond, mais ce n'est pas un serveur Comet." };
+    if (!j || j.app !== 'comet') return { ok: false, raison: "Cette adresse répond, mais ce n'est pas un serveur Crymios." };
     return { ok: true };
   } catch {
     return { ok: false, raison: 'Aucune réponse à cette adresse. Vérifiez-la, et que le serveur est démarré.' };
@@ -143,7 +161,7 @@ async function pickUrl() {
 function createWindow(url) {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 980, minHeight: 600,
-    title: 'Comet', backgroundColor: '#0b1120', autoHideMenuBar: true,
+    title: 'Crymios', backgroundColor: '#0b1120', autoHideMenuBar: true,
     frame: false, // barre de titre custom (look natif Windows) — voir desktop/preload + client TitleBar
     backgroundMaterial: 'mica', // backdrop Mica natif (Windows 11) ; ignoré ailleurs (repli opaque)
     webPreferences: {
@@ -195,18 +213,20 @@ function stopServer() {
 // (desktop/maj-signee.cjs). L'installation automatique d'electron-updater est donc
 // coupée, et réarmée par nous seulement après vérification.
 const CLE_MAJ = (() => { try { return fs.readFileSync(path.join(__dirname, 'cle-mises-a-jour.pem'), 'utf8'); } catch { return ''; } })();
-let majVerifiee = null; // { version, fichier } après une signature valide
+const gardeInstallation = creerGardeInstallation(autoUpdater);
 let installationArmee = false;
+let installationManuelle = false;
 
 async function controlerMiseAJour(info) {
   const fichier = info && info.downloadedFile;
   if (!fichier) return { ok: false, raison: 'fichier téléchargé introuvable' };
   let sha512 = '';
   try { sha512 = await empreinteFichier(fichier); } catch { return { ok: false, raison: 'fichier téléchargé illisible' }; }
-  return verifierMiseAJour({
+  const verdict = verifierMiseAJour({
     clePubliquePem: CLE_MAJ, signature: info.cometSignature, version: info.version,
     versionActuelle: app.getVersion(), plateforme: process.platform, sha512,
   });
+  return verdict.ok ? { ...verdict, sha512 } : verdict;
 }
 
 // Installe la mise à jour vérifiée à la fermeture normale de l'app (comme le faisait
@@ -215,7 +235,7 @@ function armerInstallationALaFermeture() {
   if (installationArmee) return;
   installationArmee = true;
   app.once('quit', (_e, code) => {
-    if (code !== 0 || !majVerifiee || !app.isPackaged) return;
+    if (code !== 0 || installationManuelle || !app.isPackaged || !gardeInstallation.peutInstaller()) return;
     try { if (typeof autoUpdater.install === 'function') autoUpdater.install(true, false); } catch {}
   });
 }
@@ -230,6 +250,7 @@ function setupAutoUpdate() {
   if (!CLE_MAJ) { console.warn('[mise à jour] aucune clé de vérification embarquée : mises à jour désactivées'); return; }
   if (!REMOTE) return;         // aucun serveur choisi : rien à interroger pour l'instant
   if (autoUpdateArme) {        // serveur changé : on suit le nouveau, sans réarmer les écouteurs
+    gardeInstallation.invalider();
     try { autoUpdater.setFeedURL({ provider: 'generic', url: `${REMOTE}/api/download/updates` }); autoUpdater.checkForUpdates().catch(() => {}); } catch {}
     return;
   }
@@ -241,20 +262,24 @@ function setupAutoUpdate() {
     autoUpdater.disableDifferentialDownload = true; // relais serveur sans requêtes Range → téléchargement complet fiable
     autoUpdater.setFeedURL({ provider: 'generic', url: `${REMOTE}/api/download/updates` });
     autoUpdater.on('update-downloaded', async (info) => {
-      majVerifiee = null;
-      const verdict = await controlerMiseAJour(info);
+      const verdict = await gardeInstallation.recevoir(info, controlerMiseAJour);
       if (!verdict.ok) {
         console.warn(`[mise à jour] ${info && info.version} refusée : ${verdict.raison}`);
-        try { fs.rmSync(info.downloadedFile, { force: true }); } catch {}
+        // Ne pas supprimer le chemin d'une autre génération si un callback ancien revient.
+        if (verdict.raison !== 'vérification obsolète') {
+          try { fs.rmSync(info.downloadedFile, { force: true }); } catch {}
+        }
         return;
       }
       console.log(`[mise à jour] ${info.version} vérifiée`);
-      majVerifiee = { version: info.version, fichier: info.downloadedFile };
       armerInstallationALaFermeture();
       try { win && win.webContents.send('update:downloaded', { version: info.version }); } catch {}
     });
-    autoUpdater.on('error', () => { /* best-effort : jamais bloquant */ });
-    const check = () => { autoUpdater.checkForUpdates().catch(() => {}); };
+    autoUpdater.on('error', () => { gardeInstallation.invalider(); });
+    const check = () => {
+      gardeInstallation.invalider();
+      autoUpdater.checkForUpdates().catch(() => { gardeInstallation.invalider(); });
+    };
     check();                                        // au démarrage
     setInterval(check, 6 * 60 * 60 * 1000);         // puis toutes les 6 h
   } catch { /* ignore : l'app fonctionne sans auto-update */ }
@@ -262,9 +287,15 @@ function setupAutoUpdate() {
 
 // Applique la mise à jour téléchargée maintenant (bouton « Redémarrer » de l'UI).
 gardeHandle('update:install', () => {
-  if (!majVerifiee) return false; // rien de vérifié à installer
-  try { autoUpdater.quitAndInstall(); } catch {}
-  return true;
+  if (!gardeInstallation.peutInstaller()) return false;
+  try {
+    installationManuelle = true; // quitAndInstall gère son propre installateur : pas de second lancement au quit.
+    autoUpdater.quitAndInstall();
+    return true;
+  } catch {
+    installationManuelle = false;
+    return false;
+  }
 });
 
 // Démarrage automatique au login. Préférence persistée (réglable depuis l'UI) ;
@@ -288,6 +319,22 @@ function configureAutoStart() {
 }
 
 // Pont UI ↔ démarrage auto (exposé via preload.cjs)
+// Box maison : transport des trames chiffrées vers une box du réseau local.
+installerCanalLocal({ gardeHandle, gardeOn });
+// Archivage du courrier sur clé USB : trouver la clé, écrire puis relire (desktop/archive-usb.cjs).
+installerArchiveUsb({
+  gardeHandle, dialog, fenetre: () => win,
+  racinesDesignees: () => (Array.isArray(readPrefs().archiveRacines) ? readPrefs().archiveRacines : []),
+  memoriser: (racine) => {
+    const prefs = readPrefs();
+    const liste = Array.isArray(prefs.archiveRacines) ? prefs.archiveRacines : [];
+    if (!liste.includes(racine)) { prefs.archiveRacines = [...liste, racine].slice(-8); writePrefs(prefs); }
+  },
+});
+
+// Remise directe : la copie du courrier gardée sur ce PC (desktop/courrier-local.cjs).
+installerCourrierLocal({ gardeHandle, racine: () => app.getPath('userData'), lirePrefs: readPrefs, ecrirePrefs: writePrefs });
+
 gardeHandle('autostart:get', () => { try { return app.getLoginItemSettings().openAtLogin; } catch { return false; } });
 gardeHandle('autostart:set', (_e, enabled) => {
   const v = !!enabled;
@@ -392,6 +439,15 @@ app.on('web-contents-created', (_e, contents) => {
 
 app.whenReady().then(async () => {
   configureAutoStart();
+  if (app.isPackaged && process.platform === 'win32') {
+    try {
+      rangerAnciensRaccourcis({
+        dossiers: [path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'), app.getPath('desktop')],
+        ancienNom: ANCIEN_NOM, nouveauNom: app.getName(), exe: process.execPath,
+        lireLien: (lien) => shell.readShortcutLink(lien), fs,
+      });
+    } catch {}
+  }
   // Téléchargements : si un dossier par défaut est configuré, pas de dialogue.
   try {
     session.defaultSession.on('will-download', (_e, item) => {

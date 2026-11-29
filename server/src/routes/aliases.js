@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
+import { adresseReservee, DOMAINE_NOUVEAUX } from '../services/address-reservation.js';
 
 const router = Router();
 router.use(authRequired);
@@ -18,9 +19,8 @@ router.post('/', (req, res) => {
   const label = String(req.body.label || '').trim().slice(0, 60);
   let email;
   for (let i = 0; i < 6; i++) {
-    const candidate = `${randomLocal()}@comet.mail`;
-    if (!db.prepare('SELECT 1 FROM aliases WHERE alias_email = ?').get(candidate) &&
-        !db.prepare('SELECT 1 FROM users WHERE email = ?').get(candidate)) { email = candidate; break; }
+    const candidate = `${randomLocal()}@${DOMAINE_NOUVEAUX}`;
+    if (!adresseReservee(candidate)) { email = candidate; break; }
   }
   if (!email) return res.status(500).json({ error: 'Génération impossible, réessayez' });
   const info = db.prepare('INSERT INTO aliases (owner_id, alias_email, label) VALUES (?, ?, ?)').run(req.user.id, email, label);

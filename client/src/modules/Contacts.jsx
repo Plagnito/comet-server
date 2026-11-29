@@ -74,7 +74,7 @@ export default function Contacts({ query, openCompose, onOpenChannel }) {
     try {
       const me = normalizeEmail(user.email); const email = normalizeEmail(c.email);
       const { keys } = await api.get(`/users/keys?emails=${encodeURIComponent([me, email].join(','))}`);
-      if (!keys[email]) { window.alert('Ce contact n\'a pas de compte Comet (impossible de chiffrer un message direct).'); return; }
+      if (!keys[email]) { window.alert('Ce contact n\'a pas de compte Crymios (impossible de chiffrer un message direct).'); return; }
       const channelKey = randomChannelKey();
       const members = { [me]: await wrapKeyFor(channelKey, keys[me]), [email]: await wrapKeyFor(channelKey, keys[email]) };
       const r = await api.post('/chat/dm', { email, name: c.name, members });

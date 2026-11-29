@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { encryptMessage, normalizeEmail } from '../crypto.js';
+import { encryptMessage, normalizeEmail, signerContenu, verifierClesDestinataires } from '../crypto.js';
 import { offerFile, newTransferId, newFileKey, encryptAttachment } from '../p2p.js';
 import { sendMail } from '../outbox.js';
+import { descripteurAEmettre, planDepot, adressesParDepot } from '../depot-app.js';
 import { stripImageMetadata } from '../images.js';
-import { verifierDestinatairesFederes } from '../federation.js';
+import { verifierDestinatairesFederes, cleSignatureRetenue, retenirCleSignature, estCertifiee, marquerCertifiee } from '../federation.js';
 import Icon from './Icon.jsx';
+import { estMaison } from '../domaines.js';
 
 const MAX_FILE = 50 * 1024 * 1024; // 50 Mo
 const fmtSize = (n) => (n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixed(0)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
@@ -14,10 +16,11 @@ const fmtSize = (n) => (n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixe
 const splitAddr = (s) => String(s || '').split(/[,;]+/).map((x) => x.trim()).filter(Boolean);
 // Une adresse « externe » = une vraie adresse e-mail hors du domaine interne comet.mail.
 // Ces destinataires ne sont pas chiffrables E2EE → ils partent via un compte mail connecté (SMTP).
-const isExternalAddr = (e) => e.includes('@') && e.split('@')[1] !== 'comet.mail';
+// Une adresse maison (@crymios.mail comme @comet.mail) n'est jamais externe : elle part chiffrée.
+const isExternalAddr = (e) => e.includes('@') && !estMaison(e);
 
 export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) {
-  const { user, myPublicKey } = useAuth();
+  const { user, myPublicKey, signIdentity } = useAuth();
   const [to, setTo] = useState((init.to || []).join(', '));
   const [cc, setCc] = useState((init.cc || []).join(', '));
   const [showCc, setShowCc] = useState(!!(init.cc && init.cc.length));
@@ -75,7 +78,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
   useEffect(() => { api.get('/users/recent-recipients').then((r) => setRecent(r.recipients || [])).catch(() => {}); }, []);
   useEffect(() => { api.get('/accounts').then((r) => setExtAccounts((r.accounts || []).filter((a) => a.enabled))).catch(() => {}); }, []);
   useEffect(() => { api.get('/aliases').then((r) => setAliases((r.aliases || []).filter((a) => a.active))).catch(() => {}); }, []);
-  const [fedEtat, setFedEtat] = useState({ active: false }); // fédération entre serveurs Comet
+  const [fedEtat, setFedEtat] = useState({ active: false }); // fédération entre serveurs Crymios
   useEffect(() => { api.get('/federation/etat').then(setFedEtat).catch(() => {}); }, []);
 
   function addRecipient(email) {
@@ -136,14 +139,31 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
       const federes = [...toRes.recipients, ...ccRes.recipients].filter((r) => r.federe);
       if (federes.length) {
         if (files.length || schedule !== 'off' || eph !== 'off') {
-          setMsg('Vers un autre serveur Comet : texte chiffré uniquement pour l’instant (ni pièce jointe, ni programmation, ni autodestruction).');
+          setMsg('Vers un autre serveur Crymios : texte chiffré uniquement pour l’instant (ni pièce jointe, ni programmation, ni autodestruction).');
           setBusy(false); return;
         }
         // Attestation de chaque clé par le serveur du destinataire, vérifiée sur l'appareil.
         const verif = await verifierDestinatairesFederes(federes);
         if (verif.erreurs.length) { setMsg(verif.erreurs.join(' · ')); setBusy(false); return; }
         if (verif.avertissements.length && !window.confirm(`${verif.avertissements.join('\n\n')}\n\nEnvoyer quand même ?`)) { setBusy(false); return; }
+        // Serveur du destinataire injoignable : son serveur nous avait attesté cette clé, le
+        // message attendra son retour. On le dit avant, pas après.
+        const enAttente = federes.filter((r) => r.federe.injoignable);
+        if (enAttente.length) {
+          const lignes = enAttente.map((r) => `${r.email} : son serveur ne répond pas pour l’instant (clé vérifiée le ${new Date(r.federe.injoignable.attesteeLe).toLocaleDateString('fr-FR')}).`);
+          const heures = enAttente[0].federe.injoignable.essaisPendantHeures;
+          if (!window.confirm(`${lignes.join('\n')}\n\nLe message partira dès que ce serveur répondra (nouvel essai pendant ${heures} h, puis vous serez prévenu s’il n’a pas pu partir).\n\nEnvoyer ?`)) { setBusy(false); return; }
+        }
       }
+
+      // ── Chaque destinataire (fédérés compris) : la clé est-elle signée par son identité ? ──
+      // (docs/confidentialite-persistante.md §2) Avant tout envoi, externe compris : un
+      // envoi à moitié parti puis bloqué serait pire qu'un refus net.
+      const controle = await verifierClesDestinataires([...toRes.recipients, ...ccRes.recipients], { retenue: cleSignatureRetenue, certifie: estCertifiee });
+      if (controle.erreurs.length) { setMsg(controle.erreurs.join(' · ')); setBusy(false); return; }
+      if (controle.confirmations.length && !window.confirm(`${controle.confirmations.join('\n\n')}\n\nEnvoyer quand même ?`)) { setBusy(false); return; }
+      for (const r of controle.aRetenir) retenirCleSignature(r.adresse, r.cle, { remplacer: r.remplacer });
+      for (const a of controle.certifiees) marquerCertifiee(a);
 
       // Destinataires non Comet → routés via un compte mail connecté (SMTP).
       const externalTo = toRes.unknown.filter(isExternalAddr);
@@ -214,6 +234,11 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
 
         // Destinataires hors ligne → repli serveur (le blob chiffré y est stocké jusqu'à leur connexion)
         const offlineEmails = [...toRes.recipients, ...ccRes.recipients].filter((r) => !r.online).map((r) => r.email);
+        // Box maison (étape 3) : un destinataire servi par dépôt lit le message chez sa box, peut-
+        // être bien plus tard ; ses pièces jointes passent donc par ce même repli chiffré.
+        const parDepot = new Set(adressesParDepot({ moi: myEmail, destinataires: [...toRes.recipients, ...ccRes.recipients] }));
+        const secoursEmails = [...toRes.recipients, ...ccRes.recipients].map((r) => r.email)
+          .filter((e) => offlineEmails.includes(e) || parDepot.has(e.toLowerCase()));
 
         // Pièces jointes : chiffrées une fois → P2P (offre mémoire) + repli serveur si besoin
         const attachments = [];
@@ -259,16 +284,19 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
           const buf = await f.file.arrayBuffer();
           const { ct, ivB64 } = await encryptAttachment(buf, f.key);
           offerFile(transferId, ct, ivB64);
-          if (offlineEmails.length) {
+          if (secoursEmails.length) {
             const fallback = await fetch('/api/attachments', {
               method: 'POST',
               headers: {
                 Authorization: 'Bearer ' + getToken(),
                 'Content-Type': 'application/octet-stream',
                 'X-Transfer-Id': transferId, 'X-IV': ivB64,
-                'X-Filename': encodeURIComponent(f.file.name),
-                'X-Mimetype': f.file.type || 'application/octet-stream',
-                'X-Size': String(f.file.size), 'X-To': offlineEmails.join(','),
+                // Neutres, comme Android : le vrai nom et le vrai type voyagent DANS le contenu
+                // chiffré et signé (attachments ci-dessous). Le serveur n'en a pas besoin pour
+                // garder un blob chiffré ; les lui donner, c'était dire ce qu'on envoie.
+                'X-Filename': 'fichier',
+                'X-Mimetype': 'application/octet-stream',
+                'X-Size': String(f.file.size), 'X-To': secoursEmails.join(','),
               },
               body: ct,
             });
@@ -280,7 +308,20 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
           attachments.push({ transferId, filename: f.file.name, size: f.file.size, mimetype: f.file.type || 'application/octet-stream', key: f.key });
         }
 
-        const enc = await encryptMessage({ subject, body, attachments }, pubKeysByEmail);
+        // Box maison (étape 3) : écrit à UNE personne, l'auteur qui a une box lui donne, DANS le
+        // contenu chiffré et signé, le droit de déposer chez elle (depot-app.js). Rien si le
+        // dépôt n'est pas actif sur la box : le message est alors exactement le même qu'avant.
+        const autres = [...toRes.recipients, ...ccRes.recipients].filter((r) => r.email.toLowerCase() !== String(myEmail).toLowerCase());
+        const descripteur = signIdentity && autres.length === 1 && !autres[0].federe
+          ? await descripteurAEmettre({ pour: autres[0].email, identite: signIdentity, moi: myEmail })
+          : null;
+        const objet = descripteur ? { subject, body, attachments, depot: descripteur } : { subject, body, attachments };
+        // Signé par l'auteur quand son identité est ouverte (docs/signature-auteur.md) : les
+        // lecteurs signés sont exactement ceux pour qui la clé du message est enveloppée.
+        const contenu = signIdentity
+          ? await signerContenu(objet, { lecteurs: Object.keys(pubKeysByEmail), identite: signIdentity })
+          : objet;
+        const enc = await encryptMessage(contenu, pubKeysByEmail);
         const payload = {
           encrypted: true, to: toEmails, cc: ccEmails,
           ciphertext: enc.ciphertext, iv: enc.iv, keys: enc.keys,
@@ -288,6 +329,15 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
           scheduledAt: scheduledAtValue(), fromEmail: from || undefined,
         };
         scheduled = !!payload.scheduledAt;
+        // Et dans l'autre sens : un destinataire qui NOUS a donné un droit de dépôt reçoit chez
+        // sa box. Seulement pour un message simple, ce que la box sait recevoir aujourd'hui.
+        const plan = planDepot({
+          moi: myEmail, nom: user.displayName, cleRsa: myPublicKey, cleSignature: signIdentity?.publicKey,
+          destinataires: [...toRes.recipients, ...ccRes.recipients], a: toEmails, cc: ccEmails,
+          simple: !largeList.length && !scheduled && !payload.ephemeral && !from,
+          parent: init.inReplyTo || null,
+        });
+        if (plan) payload.depot = plan;
 
         // Envoi immédiat propre (aucun externe, aucun ignoré, aucun fichier volumineux) → fenêtre d'annulation.
         if (!scheduled && onDeferredSend && externalAddrs.length === 0 && badInternal.length === 0 && largeList.length === 0) {
@@ -409,7 +459,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
 
         <div className="row">
           <label>À</label>
-          <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="lea@comet.mail, marc@comet.mail" autoFocus
+          <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="lea@crymios.mail, marc@crymios.mail" autoFocus
             onFocus={() => setSugOpen(true)} onBlur={() => setTimeout(() => setSugOpen(false), 150)} />
           {!showCc && <button className="btn ghost" style={{ padding: '4px 9px' }} onClick={() => setShowCc(true)}>Cc</button>}
         </div>
@@ -425,19 +475,19 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
           </div>
         )}
         {showCc && (
-          <div className="row"><label>Cc</label><input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="copie@comet.mail" /></div>
+          <div className="row"><label>Cc</label><input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="copie@crymios.mail" /></div>
         )}
         {typedExternal.length > 0 && (
           <div className="hint" style={{ margin: '2px 14px 4px', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Icon name="mail" size={13} style={{ flexShrink: 0, color: extAccounts.length ? 'var(--accent)' : 'var(--danger)' }} />
-            {fedEtat.active && <span>Sur un autre serveur Comet, le message part chiffré de bout en bout ; sinon : </span>}
+            {fedEtat.active && <span>Sur un autre serveur Crymios, le message part chiffré de bout en bout ; sinon : </span>}
             {relaisSortant.configured && (relaisSortant.addresses.includes(from) || extAccounts.length === 0)
               ? <span>Envoi depuis <b>{relaisSortant.addresses.includes(from) ? from : relaisSortant.addresses[0]}</b> via le relais d'envoi (non chiffré de bout en bout).</span>
               : extAccounts.length === 0
               ? <span>Adresse externe détectée — connectez un compte mail (Gmail, Outlook…) dans <b>Paramètres</b> pour l'envoyer.</span>
               : extAccounts.length === 1
-                ? <span>Les destinataires hors Comet partiront via <b>{extAccounts[0].email}</b> (non chiffré de bout en bout).</span>
-                : <span>Vous choisirez le compte d'envoi pour les destinataires hors Comet.</span>}
+                ? <span>Les destinataires hors Crymios partiront via <b>{extAccounts[0].email}</b> (non chiffré de bout en bout).</span>
+                : <span>Vous choisirez le compte d'envoi pour les destinataires hors Crymios.</span>}
           </div>
         )}
         <div className="row"><label>Objet</label><input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Objet du message" /></div>

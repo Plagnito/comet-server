@@ -15,27 +15,35 @@ const etatFederation = () => (etatPromis ||= api.get('/federation/etat').catch((
 // c'est le serveur qui distribue les clés de ses comptes, et seul ce numéro comparé hors
 // bande permet de vérifier qu'il n'a pas remis la sienne à la place.
 export default function VerificationFederee({ personne }) {
-  const { user, myPublicKey } = useAuth();
+  const { user, myPublicKey, signIdentity } = useAuth();
   const f = personne?.federe;
   const locale = !f && personne?.cle?.publicKey && personne.cle.adresse !== user?.email ? personne.cle : null;
   const adresseAutre = f ? personne?.email : locale?.adresse;
   const cleAutre = f ? f.publicKey : locale?.publicKey;
+  // Numéro v2 (docs/signature-auteur.md §5) quand les deux correspondants signent : il couvre
+  // alors aussi la clé qui signe. La marque « vérifié » porte sur le couple de clés.
+  const signAutre = personne?.signPublicKey || null;
+  const maSign = signIdentity?.publicKey || null;
+  const v2 = !!(signAutre && maSign);
+  const marque = v2 ? `${cleAutre}+${signAutre}` : cleAutre;
   const [ouvert, setOuvert] = useState(false);
   const [numero, setNumero] = useState(null);
-  const [verifie, setVerifie] = useState(() => (cleAutre ? estVerifie(adresseAutre, cleAutre) : false));
+  const [verifie, setVerifie] = useState(() => (cleAutre ? estVerifie(adresseAutre, marque) : false));
+  useEffect(() => { setVerifie(cleAutre ? estVerifie(adresseAutre, marque) : false); setNumero(null); }, [adresseAutre, cleAutre, marque]);
 
   useEffect(() => {
     if (!ouvert || !cleAutre || numero) return;
-    if (locale) { numeroDeSecurite(user.email, myPublicKey, adresseAutre, cleAutre).then((n) => setNumero(n || '—')); return; }
+    const sA = v2 ? maSign : null; const sB = v2 ? signAutre : null;
+    if (locale) { numeroDeSecurite(user.email, myPublicKey, adresseAutre, cleAutre, sA, sB).then((n) => setNumero(n || '—')); return; }
     etatFederation().then((etat) => {
       if (!etat.adresse) { setNumero('—'); return; }
-      numeroDeSecurite(etat.adresse, myPublicKey, adresseAutre, cleAutre).then((n) => setNumero(n || '—'));
+      numeroDeSecurite(etat.adresse, myPublicKey, adresseAutre, cleAutre, sA, sB).then((n) => setNumero(n || '—'));
     });
-  }, [ouvert, cleAutre, numero, myPublicKey, adresseAutre, locale, user?.email]);
+  }, [ouvert, cleAutre, numero, myPublicKey, adresseAutre, locale, user?.email, v2, maSign, signAutre]);
 
   if (!f && !locale) return null;
   const alerte = !!f?.cleChangeeLe && !verifie;
-  const basculer = () => { marquerVerifie(adresseAutre, cleAutre, !verifie); setVerifie(!verifie); };
+  const basculer = () => { marquerVerifie(adresseAutre, marque, !verifie); setVerifie(!verifie); };
 
   return (
     <div className="fed-verif" style={{ marginTop: 8 }}>
@@ -59,7 +67,7 @@ export default function VerificationFederee({ personne }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, max-content)', columnGap: 14, fontFamily: 'ui-monospace, monospace', fontSize: 14, letterSpacing: 1, lineHeight: 1.7 }}>
             {(numero || 'Calcul…').split(' ').map((g, i) => <span key={i}>{g}</span>)}
           </div>
-          <div style={{ margin: '4px 0' }}>{personne.displayName || personne.email} voit le même numéro chez lui. S'il diffère, une clé a été substituée : n'écrivez rien de sensible.</div>
+          <div style={{ margin: '4px 0' }}>{v2 ? 'Ce numéro couvre aussi les clés qui signent vos messages. ' : ''}{personne.displayName || personne.email} voit le même numéro chez lui. S'il diffère, une clé a été substituée : n'écrivez rien de sensible.</div>
           <button className="btn subtle" style={{ padding: '2px 8px', fontSize: 12 }} onClick={basculer}>
             {verifie ? 'Retirer la vérification' : 'Marquer comme vérifié'}
           </button>

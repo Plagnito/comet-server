@@ -8,8 +8,14 @@ import { generateSecret, verifyTotp, otpauthUri, generateRecoveryCodes } from '.
 import { INSCRIPTION_OUVERTE, BOOTSTRAP_TOKEN } from '../config.js';
 import { matchesBootstrapToken } from '../util/bootstrap.js';
 import { securityChange, consumeRecoveryCode, enrollmentToken } from '../services/reauth.js';
-import { AppError } from '../util/errors.js';
+import { AppError, asyncHandler } from '../util/errors.js';
+import {
+  passkeysIci, nombrePasskeys, listerPasskeys, optionsAjout, examinerAjout, enregistrerPasskey,
+  optionsAssertion, examinerAssertion, consommerAssertion, supprimerPasskey, preuvePasskey,
+} from '../services/passkeys.js';
+import { adresseReservee, adresseEnregistree, adresseNouvelle } from '../services/address-reservation.js';
 import { assertProofAllowed, failedProof, clearProofFailures } from '../services/auth-attempts.js';
+import { validerKdf, validerAuthKey, verifierEnveloppe, lireKdf, kdfAvantConnexion } from '../util/kdf.js';
 
 const router = Router();
 // Migration : conserver les administrateurs déjà présents sans rouvrir le setup.
@@ -19,11 +25,11 @@ const bootstrapComplete = () => db.prepare("SELECT v FROM settings WHERE k = 'bo
 const COLORS = ['#4f46e5', '#db2777', '#0d9488', '#ea580c', '#7c3aed', '#2563eb', '#c026d3', '#16a34a'];
 const pickColor = () => COLORS[Math.floor(Math.random() * COLORS.length)];
 
-function normalizeEmail(raw) {
-  let email = String(raw || '').trim().toLowerCase();
-  if (!email) return null;
-  if (!email.includes('@')) email = `${email}@comet.mail`;
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return null;
+// Un nom nu ou une adresse maison (@crymios.mail = @comet.mail) désigne l'adresse telle
+// qu'ENREGISTRÉE (connexion, paramètres de connexion) ; une création s'écrit en @crymios.mail.
+function normalizeEmail(raw, { creation = false } = {}) {
+  const email = creation ? adresseNouvelle(raw) : adresseEnregistree(raw);
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return null;
   return email;
 }
 
@@ -36,8 +42,33 @@ function authPayload(user, req, res) {
     token: signToken(user, sid),
     user: publicUser(user),
     encPrivateKey: user.enc_private_key || null,
+    kdf: lireKdf(user),
   };
 }
+
+/**
+ * Le secret d'un nouveau mot de passe, selon le client qui l'envoie.
+ *  • client v2 : `kdf` est fourni et `secret` est la clé d'authentification dérivée sur
+ *    l'appareil. Le serveur ne voit jamais le mot de passe, il ne peut donc plus juger
+ *    de sa force : c'est le client qui l'a vérifiée (même politique, zxcvbn).
+ *  • ancien client : `secret` est le mot de passe lui-même, contrôlé ici comme avant.
+ * Rend `{ secret, kdf }` avec `kdf` en JSON prêt à stocker (ou null).
+ */
+function nouveauSecret(secret, kdf, userInputs) {
+  if (kdf != null) return { secret: validerAuthKey(secret), kdf: JSON.stringify(validerKdf(kdf)) };
+  assertStrongPassword(secret, userInputs);
+  return { secret, kdf: null };
+}
+
+// Paramètres de dérivation d'un compte, demandés AVANT la connexion. POST et non GET :
+// l'adresse ne doit pas finir dans les journaux d'URL des proxys. Une adresse inconnue
+// reçoit une réponse plausible et stable (cf. kdfAvantConnexion), jamais un « inconnu ».
+router.post('/prelogin', (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  if (!email) return res.status(400).json({ error: 'Adresse e-mail invalide' });
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  res.json({ kdf: kdfAvantConnexion(email, user) });
+});
 
 // Ce que la page de connexion doit proposer, AVANT toute session.
 router.get('/options', (req, res) => {
@@ -53,7 +84,7 @@ router.post('/register', inscriptionFermee, validateBody(registerSchema), (req, 
   if (!bootstrapComplete() && !authorizedSetup) {
     return res.status(403).json({ error: "Code d'installation requis pour créer le premier administrateur.", code: 'bootstrap_required' });
   }
-  const email = normalizeEmail(req.body.email);
+  const email = normalizeEmail(req.body.email, { creation: true });
   const displayName = String(req.body.displayName || '').trim();
   const password = String(req.body.password || '');
   const publicKey = req.body.publicKey || null;       // SPKI base64 (généré côté client)
@@ -63,13 +94,16 @@ router.post('/register', inscriptionFermee, validateBody(registerSchema), (req, 
   if (displayName.length < 2) return res.status(400).json({ error: 'Nom trop court' });
   // Politique de mot de passe (≥ 10 car. + score zxcvbn) ; lève une AppError typée
   // captée par le middleware d'erreurs central → { error, code: 'weak_password' }.
-  assertStrongPassword(password, [email, displayName]);
+  // Client v2 : `password` porte la clé d'authentification, la force a été vérifiée
+  // sur l'appareil (cf. nouveauSecret).
+  const nouveau = nouveauSecret(password, req.body.kdf, [email, displayName]);
+  if (encPrivateKey) verifierEnveloppe(encPrivateKey, nouveau.kdf);
 
-  if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+  if (adresseReservee(email)) {
     return res.status(409).json({ error: 'Cette adresse est déjà utilisée' });
   }
 
-  const passwordHash = hashPassword(password);
+  const passwordHash = hashPassword(nouveau.secret);
   let info;
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -78,8 +112,8 @@ router.post('/register', inscriptionFermee, validateBody(registerSchema), (req, 
       db.exec('ROLLBACK');
       return res.status(403).json({ error: 'Création de compte non autorisée' });
     }
-    info = db.prepare('INSERT INTO users (email, display_name, password_hash, avatar_color, public_key, enc_private_key, listed, is_admin) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
-      .run(email, displayName, passwordHash, pickColor(), publicKey, encPrivateKey, first ? 1 : 0);
+    info = db.prepare('INSERT INTO users (email, display_name, password_hash, avatar_color, public_key, enc_private_key, listed, is_admin, kdf) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)')
+      .run(email, displayName, passwordHash, pickColor(), publicKey, encPrivateKey, first ? 1 : 0, nouveau.kdf);
     if (first) db.prepare("INSERT INTO settings (k, v) VALUES ('bootstrap_complete', '1') ON CONFLICT(k) DO UPDATE SET v = '1'").run();
     db.exec('COMMIT');
   } catch (error) {
@@ -96,18 +130,18 @@ router.post('/register', inscriptionFermee, validateBody(registerSchema), (req, 
       deliverMessage({
         senderId: system.id,
         to: [user.id],
-        subject: 'Bienvenue sur Comet',
+        subject: 'Bienvenue sur Crymios',
         body:
           `Bonjour ${displayName},
 
 ` +
-          `Bienvenue sur Comet. Votre adresse ${email} est utilisable uniquement au sein de l'application.
+          `Bienvenue sur Crymios. Votre adresse ${email} est utilisable uniquement au sein de l'application.
 
 ` +
           `Vos messages entre membres sont chiffrés de bout en bout : le serveur ne peut pas les lire.
 
 ` +
-          `L'équipe Comet`,
+          `L'équipe Crymios`,
         copyToSender: false,
       });
     }
@@ -127,10 +161,19 @@ router.post('/login', validateBody(loginSchema), (req, res) => {
   // Un correspondant d'un AUTRE serveur Comet est une ligne `users` sans mot de passe :
   // jamais de connexion, même si un hash venait à y être écrit.
   if (!user || user.distant_domaine || !verifyPassword(password, user.password_hash)) {
-    return res.status(401).json({ error: 'Identifiants incorrects' });
+    // Un client antérieur au KDF v2 ne se signale pas (`protocole` absent) et envoie le
+    // mot de passe lui-même : il ne peut plus ouvrir un compte déjà migré. On le lui dit
+    // — pour TOUT échec de ce type de client, afin que le message ne révèle pas quels
+    // comptes existent ou sont migrés.
+    const ancien = req.body.protocole !== 2;
+    return res.status(401).json({
+      error: ancien ? 'Identifiants incorrects. Si votre application n\'est pas à jour, mettez-la à jour puis réessayez.' : 'Identifiants incorrects',
+    });
   }
   if (user.totp_enabled) {
-    return res.json({ twoFactorRequired: true, tmpToken: signTmpToken(user) });
+    // `passkey` : ce compte a une passkey utilisable sur CE domaine ; le client peut la
+    // proposer à la place du code (un client qui l'ignore demande le code, comme avant).
+    return res.json({ twoFactorRequired: true, tmpToken: signTmpToken(user), passkey: passkeysIci(user.id, req) > 0 });
   }
   res.json(authPayload(user, req, res));
 });
@@ -161,26 +204,108 @@ router.post('/2fa/verify', (req, res) => {
   }
 });
 
+// Seconde étape par passkey : le défi, puis la réponse de l'authentificateur.
+function utilisateurEnAttente(tmpToken) {
+  const payload = verifyTmpToken(tmpToken);
+  if (!payload) throw new AppError('Session de connexion expirée', { status: 401 });
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.id);
+  if (!user || !user.totp_enabled) throw new AppError('Session invalide', { status: 401 });
+  return user;
+}
+
+router.post('/2fa/passkey/options', asyncHandler(async (req, res) => {
+  const user = utilisateurEnAttente(req.body?.tmpToken);
+  res.json({ options: await optionsAssertion(user, req, 'connexion') });
+}));
+
+router.post('/2fa/passkey/verify', asyncHandler(async (req, res) => {
+  const user = utilisateurEnAttente(req.body?.tmpToken);
+  assertProofAllowed(user.id, 'login');
+  // Vérification asynchrone d'abord, HORS transaction ; la consommation, elle, s'y fait.
+  const examen = await examinerAssertion(user.id, 'connexion', req.body?.reponse);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const actuel = utilisateurEnAttente(req.body?.tmpToken); // révoqué pendant la vérification ?
+    if (!consommerAssertion(examen, actuel.id)) throw new AppError('Cette passkey n’a pas été acceptée.', { status: 401, code: 'mfa_incorrect' });
+    const response = authPayload(actuel, req, res);
+    clearProofFailures(actuel.id, 'login');
+    db.exec('COMMIT');
+    return res.json(response);
+  } catch (error) {
+    if (error.code === 'mfa_incorrect') { failedProof(user.id, 'login'); db.exec('COMMIT'); }
+    else db.exec('ROLLBACK');
+    throw error;
+  }
+}));
+
 router.get('/me', authRequired, (req, res) => {
-  res.json({ user: publicUser(req.user), encPrivateKey: req.user.enc_private_key || null });
+  res.json({
+    user: publicUser(req.user), encPrivateKey: req.user.enc_private_key || null, kdf: lireKdf(req.user),
+    signPublicKey: req.user.sign_public_key || null, encSignKey: req.user.enc_sign_key || null,
+    certificatCle: req.user.cert_cle_chiffrement || null,
+  });
+});
+
+/**
+ * Migration d'un compte vers le KDF v2, faite par le client juste après une connexion
+ * à l'ancienne (la dernière fois que le mot de passe transite).
+ *
+ * Preuve : la session ET le mot de passe actuel. Pas de second facteur ici, alors que
+ * changer de mot de passe en exige un : la session vient d'être ouverte avec ce même
+ * mot de passe (et ce facteur, s'il est actif), et l'opération ne change pas le mot de
+ * passe, seulement ce que le serveur en connaît. Une seule fois par compte : une fois
+ * en v2, tout changement repasse par /set-password et ses preuves complètes.
+ *
+ * Les sessions ouvertes ne sont PAS révoquées : rien de ce qu'elles détiennent ne change.
+ */
+router.post('/kdf-upgrade', authRequired, (req, res) => {
+  const { currentPassword, authKey, encPrivateKey } = req.body || {};
+  const kdf = JSON.stringify(validerKdf(req.body?.kdf));
+  validerAuthKey(authKey);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (user.kdf) throw new AppError('Ce compte utilise déjà la connexion protégée.', { status: 409, code: 'kdf_exists' });
+    assertProofAllowed(user.id, 'change');
+    const ok = user.password_set && typeof currentPassword === 'string' && currentPassword.length <= 200
+      && verifyPassword(currentPassword, user.password_hash);
+    if (!ok) throw new AppError('Mot de passe actuel incorrect.', { status: 403, code: 'reauth_required' });
+    if (user.public_key) {
+      if (typeof encPrivateKey !== 'string' || !encPrivateKey || encPrivateKey.length > 64000) {
+        throw new AppError('Clé privée re-scellée requise.', { code: 'keys_required' });
+      }
+      verifierEnveloppe(encPrivateKey, kdf);
+    }
+    db.prepare('UPDATE users SET password_hash = ?, kdf = ?, enc_private_key = COALESCE(?, enc_private_key) WHERE id = ?')
+      .run(hashPassword(authKey), kdf, user.public_key ? encPrivateKey : null, user.id);
+    clearProofFailures(user.id, 'change');
+    db.exec('COMMIT');
+  } catch (error) {
+    if (error.code === 'reauth_required') { failedProof(req.user.id, 'change'); db.exec('COMMIT'); }
+    else db.exec('ROLLBACK');
+    throw error;
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  res.json({ ok: true, kdf: lireKdf(user), encPrivateKey: user.enc_private_key || null });
 });
 
 // Change le mot de passe avec preuve fraîche et re-scellement de la clé existante.
 // Les comptes sans mot de passe choisi nécessitent un mécanisme d'enrôlement
 // indépendant ; une session bearer seule ne peut pas en définir un.
-router.post('/set-password', authRequired, (req, res) => {
+router.post('/set-password', authRequired, preuvePasskey, (req, res) => {
   const newPassword = req.body.newPassword;
   if (typeof newPassword !== 'string' || newPassword.length > 200) throw new AppError('Nouveau mot de passe invalide');
-  assertStrongPassword(newPassword, [req.user.email, req.user.display_name]);
+  const nouveau = nouveauSecret(newPassword, req.body.kdf, [req.user.email, req.user.display_name]);
   req.body.currentPassword ??= req.body.oldPassword;
   const result = securityChange(req, (user) => {
-    db.prepare('UPDATE users SET password_hash = ?, password_set = 1, enc_private_key = ? WHERE id = ?')
-      .run(hashPassword(newPassword), req.body.encPrivateKey || user.enc_private_key, user.id);
+    db.prepare('UPDATE users SET password_hash = ?, password_set = 1, enc_private_key = ?, kdf = ? WHERE id = ?')
+      .run(hashPassword(nouveau.secret), req.body.encPrivateKey || user.enc_private_key, nouveau.kdf, user.id);
     return { ok: true };
   }, { validate(user) {
     if (user.public_key && (typeof req.body.encPrivateKey !== 'string' || !req.body.encPrivateKey || req.body.encPrivateKey.length > 64000)) {
       throw new AppError('Clé privée re-scellée avec le nouveau mot de passe requise.', { code: 'keys_required' });
     }
+    if (user.public_key) verifierEnveloppe(req.body.encPrivateKey, nouveau.kdf);
   } });
   res.json({ ...result.data, ...authPayload(result.user, req, res) });
 });
@@ -197,7 +322,7 @@ router.post('/set-password', authRequired, (req, res) => {
 // lignes `messages` partagées restent lisibles pour les autres destinataires (leur
 // propre clé). C'est le mot de passe
 // de CHIFFREMENT Comet qu'on réinitialise, distinct de l'identifiant de connexion.
-router.post('/reset-password', authRequired, (req, res) => {
+router.post('/reset-password', authRequired, preuvePasskey, (req, res) => {
   const { newPassword, publicKey, encPrivateKey } = req.body || {};
   if (req.body?.confirm !== true) {
     return res.status(400).json({ error: 'Confirmation explicite requise (opération destructive).', code: 'confirm_required' });
@@ -207,7 +332,8 @@ router.post('/reset-password', authRequired, (req, res) => {
     return res.status(400).json({ error: 'Nouvelle clé de chiffrement manquante.', code: 'keys_missing' });
   }
   if (typeof newPassword !== 'string' || newPassword.length > 200) throw new AppError('Nouveau mot de passe invalide');
-  assertStrongPassword(newPassword, [req.user.email, req.user.display_name]);
+  const nouveau = nouveauSecret(newPassword, req.body.kdf, [req.user.email, req.user.display_name]);
+  verifierEnveloppe(encPrivateKey, nouveau.kdf);
 
   const result = securityChange(req, (user) => {
     const uid = user.id;
@@ -220,8 +346,8 @@ router.post('/reset-password', authRequired, (req, res) => {
     db.prepare('DELETE FROM recipients WHERE user_id = ?').run(uid);
     db.prepare('DELETE FROM attachments WHERE recipient_id = ?').run(uid);
     // Nouvelle identité de chiffrement + nouveau mot de passe (déjà scellé côté client).
-    db.prepare('UPDATE users SET password_hash = ?, password_set = 1, public_key = ?, enc_private_key = ? WHERE id = ?')
-      .run(hashPassword(String(newPassword)), publicKey, encPrivateKey, uid);
+    db.prepare('UPDATE users SET password_hash = ?, password_set = 1, public_key = ?, enc_private_key = ?, kdf = ? WHERE id = ?')
+      .run(hashPassword(String(nouveau.secret)), publicKey, encPrivateKey, nouveau.kdf, uid);
     return { ok: true, purged };
   }, { proof: 'recovery-reset' });
   // Journalisation (jamais silencieux) : une réinitialisation détruit du courrier.
@@ -230,7 +356,7 @@ router.post('/reset-password', authRequired, (req, res) => {
 });
 
 // ── Configuration 2FA ───────────────────────────────────────────────────────
-router.post('/2fa/setup', authRequired, (req, res) => {
+router.post('/2fa/setup', authRequired, preuvePasskey, (req, res) => {
   const result = securityChange(req, (user) => {
     const secret = generateSecret();
     db.prepare('UPDATE users SET pending_totp_secret = ?, pending_totp_until = ? WHERE id = ?').run(secret, Date.now() + 600_000, user.id);
@@ -249,13 +375,56 @@ router.post('/2fa/enable', authRequired, (req, res) => {
   res.json({ ...result.data, ...authPayload(result.user, req, res) });
 });
 
-router.post('/2fa/disable', authRequired, (req, res) => {
+router.post('/2fa/disable', authRequired, preuvePasskey, (req, res) => {
   req.body.currentPassword ??= req.body.password;
   req.body.currentCode ??= req.body.code;
   const result = securityChange(req, (user) => {
     db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, pending_totp_secret = NULL, pending_totp_until = NULL, recovery_codes = NULL WHERE id = ?').run(user.id);
     return { ok: true };
+  }, { validate(user) {
+    // Sans code, une passkey resterait le seul second facteur : l'app Android, qui ne sait
+    // pas encore s'en servir, ne pourrait plus ouvrir le compte.
+    if (nombrePasskeys(user.id)) {
+      throw new AppError('Supprimez d’abord vos passkeys : elles s’ajoutent au code, elles ne le remplacent pas encore.', { status: 409, code: 'passkeys_actives' });
+    }
+  } });
+  res.json({ ...result.data, ...authPayload(result.user, req, res) });
+});
+
+// ── Passkeys (second facteur, à côté du code) ──────────────────────────────────
+router.get('/passkeys', authRequired, (req, res) => {
+  res.json({ passkeys: listerPasskeys(req.user.id, req) });
+});
+
+router.post('/passkeys/options-ajout', authRequired, asyncHandler(async (req, res) => {
+  if (!req.user.totp_enabled) {
+    throw new AppError('Activez d’abord la double authentification par code : une passkey s’y ajoute.', { status: 409, code: 'totp_requis' });
+  }
+  res.json({ options: await optionsAjout(req.user, req) });
+}));
+
+// Le défi d'une preuve par passkey, avant un changement sensible (champ `currentPasskey`).
+router.post('/passkeys/options-preuve', authRequired, asyncHandler(async (req, res) => {
+  res.json({ options: await optionsAssertion(req.user, req, 'preuve') });
+}));
+
+router.post('/passkeys', authRequired, preuvePasskey, asyncHandler(async (req, res) => {
+  if (!req.user.totp_enabled) {
+    throw new AppError('Activez d’abord la double authentification par code : une passkey s’y ajoute.', { status: 409, code: 'totp_requis' });
+  }
+  const examen = await examinerAjout(req.user, req, req.body?.reponse);
+  const result = securityChange(req, (user) => ({ ok: true, id: enregistrerPasskey(user.id, examen, req.body?.nom) }), {
+    validate(user) {
+      if (!user.totp_enabled) throw new AppError('Activez d’abord la double authentification par code.', { status: 409, code: 'totp_requis' });
+    },
   });
+  res.json({ ...result.data, ...authPayload(result.user, req, res) });
+}));
+
+router.post('/passkeys/supprimer', authRequired, preuvePasskey, (req, res) => {
+  const id = Number(req.body?.id);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AppError('Passkey invalide');
+  const result = securityChange(req, (user) => { supprimerPasskey(user.id, id); return { ok: true }; });
   res.json({ ...result.data, ...authPayload(result.user, req, res) });
 });
 
@@ -269,6 +438,7 @@ router.post('/keys', authRequired, (req, res) => {
     return { ok: true };
   }, { proof: 'initial-keys', validate(user) {
     if (user.public_key) throw new AppError('Clés déjà définies', { status: 409, code: 'keys_exist' });
+    verifierEnveloppe(encPrivateKey, user.kdf);
   } });
   res.json({ ...result.data, ...authPayload(result.user, req, res) });
 });

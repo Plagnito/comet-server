@@ -106,6 +106,12 @@ puis `npm run dist` (installateurs dans `release/`).
 - Votre **mot de passe est aussi votre clé de chiffrement**. S'il est perdu, le courrier
   chiffré l'est avec lui : aucun administrateur ne peut le récupérer. C'est le prix d'un
   serveur qui ne peut pas lire ce qu'il garde.
+- **Votre mot de passe ne quitte pas votre appareil.** Le serveur reçoit seulement une clé
+  qui en est dérivée et qui ne permet pas d'ouvrir votre clé privée ; un compte ancien est
+  migré à sa connexion suivante. Deux limites demeurent : l'administrateur du serveur peut
+  toujours essayer de deviner un mot de passe hors ligne (choisissez-le long), et un serveur
+  malveillant qui sert l'interface web ou de bureau pourrait la modifier. Seule l'application
+  Android, qui embarque son propre code, échappe à ce second risque.
 - Le courrier venu de l'extérieur (un compte Gmail ou Outlook relié à Comet) arrive en
   clair du réseau, comme partout ailleurs. Comet le signale sur chaque message concerné.
 - Les fichiers de plus de 50 Mo sont transmis **non chiffrés** (hébergés par le serveur et

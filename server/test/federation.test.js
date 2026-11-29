@@ -19,8 +19,10 @@ import { DatabaseSync } from 'node:sqlite';
 import request from 'supertest';
 
 import * as cc from '../../client/src/crypto.js';
+import { verifierDestinatairesFederes } from '../../client/src/federation.js';
 import { app } from '../src/server.js';
-import { chaineCanonique, digestDe, nouveauNonce, signer, texteRotation, empreinte, suivreRotations } from '../src/federation/signature.js';
+import { chaineCanonique, digestDe, nouveauNonce, signer, texteRotation, empreinte, suivreRotations, texteCle, texteCle2 } from '../src/federation/signature.js';
+import { texteCertificat } from '../src/services/signature-auteur.js';
 import { appeler, estAdressePrivee } from '../src/federation/reseau.js';
 
 const ICI = dirname(fileURLToPath(import.meta.url));
@@ -49,7 +51,7 @@ function paireEd() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   return { pub: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'), priv: privateKey };
 }
-const C = { domaine: 'serveur-c.test', cle: paireEd(), rotation: null, port: 0, srv: null };
+const C = { domaine: 'serveur-c.test', cle: paireEd(), rotation: null, port: 0, srv: null, cles: {} };
 
 function demarrerC() {
   return new Promise((resolve) => {
@@ -57,6 +59,28 @@ function demarrerC() {
       if (req.url === '/.well-known/comet') {
         res.setHeader('content-type', 'application/json');
         return res.end(JSON.stringify({ comet: 1, domaine: C.domaine, cle: C.cle.pub, api: `http://127.0.0.1:${C.port}/api/federation/v1`, rotation: C.rotation }));
+      }
+      // Annuaire de C : ce que le test y a mis (C.cles), attesté par la clé courante de C.
+      if (req.url === '/api/federation/v1/cles' && req.method === 'POST') {
+        let brut = '';
+        req.on('data', (d) => { brut += d; });
+        return req.on('end', () => {
+          const { adresses = [] } = JSON.parse(brut || '{}');
+          const date = new Date().toISOString();
+          const cles = {};
+          for (const a of adresses) {
+            const e = C.cles[a];
+            if (!e) { cles[a] = null; continue; }
+            const enr = { adresse: a, cle: e.cle, date };
+            cles[a] = {
+              ...enr, nom: e.nom || a, signature: signer(C.cle.priv, texteCle(enr)),
+              cleSignature: e.cleSignature, signature2: signer(C.cle.priv, texteCle2({ ...enr, cleSignature: e.cleSignature })),
+              certificat: e.certificat || '',
+            };
+          }
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ cles }));
+        });
       }
       res.statusCode = 404; res.end('{}');
     });
@@ -245,6 +269,79 @@ describe('fédération — deux serveurs', () => {
     expect(vuParCamille).toBe(vuParDominique);
   });
 
+  it('signature de l’auteur : la clé de Camille traverse la fédération, attestée, et son message arrive signé', async () => {
+    // Camille publie son identité de signature sur A.
+    const id = await cc.creerIdentiteSignature(camille.privee);
+    const pub = await api(S.a, 'POST', '/users/cle-signature', camille.jeton, { publicKey: id.publicKey, enveloppe: id.enveloppe });
+    expect(pub.statut, pub.texte).toBe(201);
+
+    // Dominique résout Camille depuis B : la clé de signature vient attestée par A (v2),
+    // et l'appareil le vérifie lui-même, sans croire B.
+    const res = await api(S.b, 'GET', `/users/recipients?emails=${encodeURIComponent('camille@serveur-a.test')}`, dominique.jeton);
+    const enr = res.json.recipients.find((r) => r.email === 'camille@serveur-a.test').federe;
+    expect(enr.enregistrement.cleSignature).toBe(id.publicKey);
+    expect(await cc.verifierEnregistrementCleV2(enr.enregistrement, enr.serveur.cle)).toBe(true);
+    expect(await cc.verifierEnregistrementCleV2({ ...enr.enregistrement, cleSignature: S.b.domaine }, enr.serveur.cle)).toBe(false);
+
+    // Camille écrit, signé ; Dominique lit et vérifie sur son appareil.
+    const a = 'dominique@serveur-b.test';
+    const dest = (await api(S.a, 'GET', `/users/recipients?emails=${encodeURIComponent(a)}`, camille.jeton)).json.recipients.find((r) => r.email === a);
+    const cles = { [camille.email]: camille.publicKey, [a]: dest.publicKey };
+    const objet = await cc.signerContenu({ subject: 'Signé de A', body: 'Vraiment de Camille', attachments: [] }, { lecteurs: Object.keys(cles), identite: id });
+    const enc = await cc.encryptMessage(objet, cles);
+    const r = await api(S.a, 'POST', '/mail', camille.jeton, { encrypted: true, to: [a], cc: [], ciphertext: enc.ciphertext, iv: enc.iv, keys: enc.keys });
+    expect(r.statut, r.texte).toBe(201);
+    const m = await jusqua(async () => (await boite(S.b, dominique)).find((x) => x.from?.email === 'camille@serveur-a.test' && x.messageId && x.ciphertext === enc.ciphertext));
+    expect(m.from.signPublicKey).toBe(id.publicKey);
+    const v = await cc.verifierContenu(await cc.decryptMessage(m.ciphertext, m.iv, m.encKey, dominique.privee));
+    expect(v.objet.body).toBe('Vraiment de Camille');
+    expect(cc.etatSignature(v, { cleAnnuaire: m.from.signPublicKey, mesAdresses: [a] }).niveau).toBe('signe');
+  });
+
+  it('certificat de la clé de chiffrement : il traverse la fédération, et l’appareil le contrôle comme pour un voisin', async () => {
+    // Camille a déjà son identité (test précédent) ; elle certifie sa clé RSA.
+    const me = await api(S.a, 'GET', '/auth/me', camille.jeton);
+    const id = await cc.ouvrirIdentiteSignature(me.json.encSignKey, camille.privee, me.json.signPublicKey);
+    const certificat = await cc.certifierCle(id, camille.publicKey);
+    expect((await api(S.a, 'PUT', '/users/certificat-cle', camille.jeton, { certificat })).statut).toBe(200);
+
+    const resoudre = async () => (await api(S.b, 'GET', `/users/recipients?emails=${encodeURIComponent('camille@serveur-a.test')}`, dominique.jeton)).json;
+    const res = await resoudre();
+    expect(res.federationErrors).toEqual([]);
+    const dest = res.recipients.find((r) => r.email === 'camille@serveur-a.test');
+    expect(dest.federe.enregistrement.certificat).toBe(certificat);
+
+    // B le retient aussi : /users/keys (lu par le poste Windows) le rend pour Camille…
+    const cles = await api(S.b, 'GET', `/users/keys?signature=1&emails=${encodeURIComponent('camille@serveur-a.test')}`, dominique.jeton);
+    expect(cles.json.certificats['camille@serveur-a.test']).toBe(certificat);
+    expect(cles.json.signatureKeys['camille@serveur-a.test']).toBe(id.publicKey);
+
+    // Côté appareil de Dominique : même table que pour un compte de son propre serveur.
+    const retenues = {};
+    const opts = (vu = false) => ({ retenue: (a) => retenues[a] || null, certifie: () => vu });
+    const ok = await cc.verifierClesDestinataires([dest], opts());
+    expect(ok.erreurs).toEqual([]);
+    expect(ok.certifiees).toEqual(['camille@serveur-a.test']);
+    expect(ok.aRetenir).toEqual([{ adresse: 'camille@serveur-a.test', cle: id.publicKey, remplacer: false }]);
+    retenues['camille@serveur-a.test'] = id.publicKey;
+
+    // B (ou A) substitue la clé de chiffrement : le certificat ne la couvre plus → bloqué.
+    const autre = await cc.exportPublicKey(await cc.generateKeyPair());
+    const substitue = { ...dest, publicKey: autre, federe: { ...dest.federe, enregistrement: { ...dest.federe.enregistrement, cle: autre } } };
+    expect((await cc.verifierClesDestinataires([substitue], opts(true))).erreurs).toHaveLength(1);
+    // Certificat retiré en route alors que l'appareil l'avait vu : confirmation.
+    const { certificat: _c, ...sansCert } = dest.federe.enregistrement;
+    const retire = await cc.verifierClesDestinataires([{ ...dest, federe: { ...dest.federe, enregistrement: sansCert } }], opts(true));
+    expect(retire.erreurs).toEqual([]);
+    expect(retire.confirmations).toHaveLength(1);
+    // L'attestation v2 altérée par le relais : l'appareil refuse avant même le certificat.
+    const v2Faux = { ...dest, federe: { ...dest.federe, enregistrement: { ...dest.federe.enregistrement, cleSignature: (await cc.creerIdentiteSignature(camille.privee)).publicKey } } };
+    const fed = await verifierDestinatairesFederes([v2Faux]);
+    expect(fed.erreurs).toHaveLength(1);
+    expect(fed.erreurs[0]).toMatch(/identité/);
+    expect((await verifierDestinatairesFederes([dest])).erreurs).toEqual([]);
+  });
+
   it('un compte distant ne peut pas se connecter', async () => {
     const r = await api(S.b, 'POST', '/auth/login', null, { email: 'camille@serveur-a.test', password: '!' });
     expect(r.statut).toBe(401);
@@ -268,6 +365,23 @@ describe('fédération — requêtes forgées (faux serveur C)', () => {
     const r = await poster(S.b, '/livraison', signee(livraisonDeC()));
     expect(r.statut, JSON.stringify(r.json)).toBe(200);
     expect(r.json.acceptes).toEqual(['dominique@serveur-b.test']);
+  });
+
+  it('C présente une clé de chiffrement que l’identité n’a pas signée → B refuse, sans repli', async () => {
+    const identite = paireEd(); const intrus = paireEd();
+    const cle = Buffer.from('cle-rsa-fictive-de-eve').toString('base64');
+    const juste = signer(identite.priv, texteCertificat(cle));
+    C.cles = {
+      'eve@serveur-c.test': { cle, cleSignature: identite.pub, certificat: juste },
+      'faux@serveur-c.test': { cle, cleSignature: identite.pub, certificat: signer(intrus.priv, texteCertificat(cle)) },
+    };
+    const r = await api(S.b, 'GET', `/users/recipients?emails=${encodeURIComponent('eve@serveur-c.test,faux@serveur-c.test')}`, dominique.jeton);
+    expect(r.statut, r.texte).toBe(200);
+    expect(r.json.recipients.find((x) => x.email === 'eve@serveur-c.test').federe.enregistrement.certificat).toBe(juste);
+    expect(r.json.recipients.find((x) => x.email === 'faux@serveur-c.test')).toBeUndefined();
+    expect(r.json.unknown).not.toContain('faux@serveur-c.test');
+    expect(r.json.federationErrors.map((e) => e.adresse)).toEqual(['faux@serveur-c.test']);
+    C.cles = {};
   });
 
   it('demander les clés sans signature est refusé (pas d\'énumération des comptes)', async () => {

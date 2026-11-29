@@ -26,7 +26,9 @@ function lister(dossier) {
   const marcher = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name);
-      if (e.isDirectory()) marcher(p); else if (e.isFile()) out.push(p);
+      if (e.isDirectory()) marcher(p);
+      else if (e.isFile()) out.push(p);
+      else throw new Error('Entrée non autorisée dans la sauvegarde (lien symbolique ou fichier spécial) : ' + p);
     }
   };
   if (existsSync(dossier)) marcher(dossier);

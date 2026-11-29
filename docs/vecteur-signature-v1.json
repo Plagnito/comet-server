@@ -1,0 +1,31 @@
+{
+  "description": "Vecteur commun de docs/signature-auteur.md — chaque implémentation doit retrouver chaque champ.",
+  "rsaPkcs8": "MIIEuwIBADANBgkqhkiG9w0BAQEFAASCBKUwggShAgEAAoIBAQCTBJonoMMZVsZb680Jl5lg4VJstN57EBsLNbrKSIh6TToMXAfS/ilNzZc8ThI9CHzT5arKpcW6k6XG8cFXTgo3AwROit16xk/JwCEgNRfEgJ2Vtd97mpRwkXie3opCvh9x7HI+eBElZ4SQShkmIQUrAxsOy8MlFtlk1j5j52t/Z1Qe6fVdBXQta7EO1aiWStB7uXBEglw6b2gXKxJ+kvwBnheRFY9/L/SezX6D17nxAPzx0MLBBv0REGmDwQIdEvOXAiG1O5K/jrWEzvGtHdbFbK/FnY5kzg7hh4IQMOgmwUZhTcAaml2MEv0qsyTewTJsoLYZo2Wr4z1NSlpwG8sfAgMBAAECgf88AyTqCDWbolBWNWr8/2Ucpt1+glZO5cQkT0pwSCttwRhw8yA+gIFbwRB7DWNkhpJt7NJK5mBQSPTiwMyrVq/UxOZ9KTI/a7QmJsde3k1VaSrqcdNIIVF2oesa7ryBghpT5rC7z0cwfZEfVR/u8IurgxkIcSS3fxw+jTXqkgzPdD+j0vYEpqHM4BshOjKoI5jKAr/1H5C4BqyK/RLyrN1PkU5bzDNQCoR69LOtExn8IFByE3IXm0Uj/eCaKclK7l8qds/cO8EQ/5OxZ5sKYgJSEexHr6v7dUlvMc08KUjAcB/kfVGSvGgg93NmJdFjuvbatixZ84u1CgYK4lBwQ70CgYEAz4juq3bLb9LSTQ460X3cNF2guSKgXaHZB6InK8Ja/0iSdnkOeApj5no/Bugt2Kl7YV+0JNU0e7fiW0bDGEsIE7a72VC7lHtNceuvuEUQGl8uTg1wPtzDo3NgbNquYZGE6vLb3ANfE9A0fh4O+tERywR17SW9zmNos7mGjRB/knsCgYEAtVnI0j9eZT0vDj97al1sw31fqbyHTCZzHiT/8LCViZ5Dr/kmyz5PiJQV+5JpgZfOXiaXXwpRAVr9BDWLDDmf6DZrFWC21Rxwrus748yFpxP7pDr4wkHndrew6oLEn0sy3HWDvzDR/1j2zIvJmqatT+0/ilRbbnlEE8nixnV3Cq0CgYBTvjB4leX/SHW9zCkl0YCizMkHC5bkUWOu9dqSiMmJS3J2ReD1xVOMc/WsxtGBJNp5b1HUrwePiKLZLBObYONweQMR7MbUYnDcsDrmw099JL0dl8ScSR7UfMEDC7bj/gFBgSAAhoe+Cfy0i1KGGQjx/+nJ+Lm/Z1OfehR2JZskswKBgDkdLcIJcxEvU8KI+7Vj9v0aXyZ12aaB9X9o57JF6tKMpYSmUzFvTl0VRlcUpWXLCZNdVA76kMh8f3Lz6fbPryzS9qak7u/vJQ3xx8rWfsE/6eCvMej8GImrEGzLAmGorTwBRpzQI1LoEdIZtESgebTSY1CNgL4qMuaIjoMyO2uBAoGBAJ7oLhuUzOQoXQd4RQ09eOVjX43ipV1ed2XrBr4tvcU6q/JZtS+ObK4r1Hezo0iNccrCMiWTbSQVLMNeW3PronZC+5Q1YOfD4JvkXP6qN8ZTM5kib/lYJBFy8SxobffhYmmp/aIhEKyAJIEBgNa/6sU+FNmM+HdvH8bC7Pbe9Tag",
+  "materiel": "z4juq3bLb9LSTQ460X3cNF2guSKgXaHZB6InK8Ja/0iSdnkOeApj5no/Bugt2Kl7YV+0JNU0e7fiW0bDGEsIE7a72VC7lHtNceuvuEUQGl8uTg1wPtzDo3NgbNquYZGE6vLb3ANfE9A0fh4O+tERywR17SW9zmNos7mGjRB/knu1WcjSP15lPS8OP3tqXWzDfV+pvIdMJnMeJP/wsJWJnkOv+SbLPk+IlBX7kmmBl85eJpdfClEBWv0ENYsMOZ/oNmsVYLbVHHCu6zvjzIWnE/ukOvjCQed2t7DqgsSfSzLcdYO/MNH/WPbMi8mapq1P7T+KVFtueUQTyeLGdXcKrQ==",
+  "cleSceau": "wn741bxMVcq248alFXOjkqlYbeXHTCDSDx/o9HfPxbY=",
+  "graine": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw=",
+  "clePublique": "MCowBQYDK2VwAyEAdVxMuSVsp83ErP3Gz+7ahJAX5bn5UU6ZGRvWfgsNQnY=",
+  "ivEnveloppe": "AAECAwQFBgcICQoL",
+  "enveloppe": "{\"v\":1,\"iv\":\"AAECAwQFBgcICQoL\",\"data\":\"2r/7qdjupi1AU9mKO1qaNa6UqdDBBp+klWwXH2ND5rFCFRqWJj2Ap4TNVZoS7Y0C\"}",
+  "objet": {
+    "subject": "Comète — vecteur ☄",
+    "body": "Ligne 1\nLigne 2 « guillemets »  fin",
+    "attachments": []
+  },
+  "lecteurs": [
+    "Zoe@serveur-b.fr",
+    "lea@comet.mail",
+    "lea@comet.mail"
+  ],
+  "lecteursCanoniques": [
+    "lea@comet.mail",
+    "zoe@serveur-b.fr"
+  ],
+  "date": "2026-11-20T12:00:00.000Z",
+  "texteASigner": "comet-signature-v1\nlea@comet.mail,zoe@serveur-b.fr\n2026-11-20T12:00:00.000Z\n{\"subject\":\"Comète — vecteur ☄\",\"body\":\"Ligne 1\\nLigne 2 « guillemets »  fin\",\"attachments\":[]}",
+  "clairSigne": "{\"subject\":\"Comète — vecteur ☄\",\"body\":\"Ligne 1\\nLigne 2 « guillemets »  fin\",\"attachments\":[],\"signe\":{\"v\":1,\"lecteurs\":[\"lea@comet.mail\",\"zoe@serveur-b.fr\"],\"date\":\"2026-11-20T12:00:00.000Z\",\"cle\":\"MCowBQYDK2VwAyEAdVxMuSVsp83ErP3Gz+7ahJAX5bn5UU6ZGRvWfgsNQnY=\",\"contenu\":\"{\\\"subject\\\":\\\"Comète — vecteur ☄\\\",\\\"body\\\":\\\"Ligne 1\\\\nLigne 2 « guillemets »  fin\\\",\\\"attachments\\\":[]}\",\"sig\":\"frg3B7PFD61+lSK5q3e5EoId7nFsYSkuMSoqZSFFDC789BRe8eTN+8nYy2Ew//Hnr+n0folSeVipPwT45QR7Ag==\"}}",
+  "signature": "frg3B7PFD61+lSK5q3e5EoId7nFsYSkuMSoqZSFFDC789BRe8eTN+8nYy2Ew//Hnr+n0folSeVipPwT45QR7Ag==",
+  "cleRsaPublique": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkwSaJ6DDGVbGW+vNCZeZYOFSbLTeexAbCzW6ykiIek06DFwH0v4pTc2XPE4SPQh80+WqyqXFupOlxvHBV04KNwMETordesZPycAhIDUXxICdlbXfe5qUcJF4nt6KQr4fcexyPngRJWeEkEoZJiEFKwMbDsvDJRbZZNY+Y+drf2dUHun1XQV0LWuxDtWolkrQe7lwRIJcOm9oFysSfpL8AZ4XkRWPfy/0ns1+g9e58QD88dDCwQb9ERBpg8ECHRLzlwIhtTuSv461hM7xrR3WxWyvxZ2OZM4O4YeCEDDoJsFGYU3AGppdjBL9KrMk3sEybKC2GaNlq+M9TUpacBvLHwIDAQAB",
+  "texteCertificat": "comet-cle-chiffrement-v1\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkwSaJ6DDGVbGW+vNCZeZYOFSbLTeexAbCzW6ykiIek06DFwH0v4pTc2XPE4SPQh80+WqyqXFupOlxvHBV04KNwMETordesZPycAhIDUXxICdlbXfe5qUcJF4nt6KQr4fcexyPngRJWeEkEoZJiEFKwMbDsvDJRbZZNY+Y+drf2dUHun1XQV0LWuxDtWolkrQe7lwRIJcOm9oFysSfpL8AZ4XkRWPfy/0ns1+g9e58QD88dDCwQb9ERBpg8ECHRLzlwIhtTuSv461hM7xrR3WxWyvxZ2OZM4O4YeCEDDoJsFGYU3AGppdjBL9KrMk3sEybKC2GaNlq+M9TUpacBvLHwIDAQAB",
+  "certificatCle": "qkq12AKBjdF6Dty236hwGymSHCe4FR7ufpAnMg4bY66g/59bDKq59yC5qJHyxLrszg3Hs08GVljgzjgL2rFuAg=="
+}

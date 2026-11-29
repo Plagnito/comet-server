@@ -32,7 +32,7 @@ export default function AdminFederation() {
 
   return (
     <>
-      <div className="setting-title" style={{ marginTop: 24, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="mail" size={16} /> Autres serveurs Comet</div>
+      <div className="setting-title" style={{ marginTop: 24, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="mail" size={16} /> Autres serveurs Crymios</div>
       <div className="setting-desc" style={{ marginBottom: 10 }}>
         {etat.erreur ? <span style={{ color: 'var(--danger)' }}>{etat.erreur}</span>
           : <>Domaine <b>{etat.domaine}</b> · mode <b>{donnees?.mode || '…'}</b> · empreinte de ce serveur <code>{etat.empreinteServeur}</code> <button className="btn ghost" style={{ padding: '2px 8px', fontSize: 12 }} onClick={tourner}>Changer de clé</button></>}

@@ -136,16 +136,39 @@ describe('avec remise directe', () => {
   it('abandonne un appareil silencieux au bout du délai', () => {
     // Sans cette issue, un téléphone volé figerait la boîte de son propriétaire pour
     // toujours : chaque message attendrait un accusé qui ne viendrait jamais.
-    enregistrerAppareil(destinataire, 'tel-1', 'Note10', 'android');
+    enregistrerAppareil(destinataire, 'pc-1', 'PC', 'bureau');
+    enregistrerAppareil(destinataire, 'tel-vole', 'Note10', 'android');
     const m = envoyer('vieux message');
     const item = itemDe(m.id);
+    accuserReception(destinataire, 'pc-1', [item.id]);
 
-    expect(purgerCeQuiPeutLEtre(destinataire)).toBe(0);        // trop tôt
+    expect(purgerCeQuiPeutLEtre(destinataire)).toBe(0);        // trop tôt : le téléphone peut revenir
+
+    db.prepare("UPDATE appareils SET vu_a = datetime('now', '-40 days') WHERE cle = 'tel-vole' AND user_id = ?").run(destinataire);
+    db.prepare("UPDATE remises SET cree_a = datetime('now', '-40 days') WHERE item_id = ?").run(item.id);
+
+    expect(purgerCeQuiPeutLEtre(destinataire)).toBe(1);
+    expect(messageExiste(m.id)).toBe(false);
+  });
+
+  it('ne jette jamais au délai un message qu\'aucun appareil n\'a reçu', () => {
+    // L'unique appareil est resté éteint plus d'un mois. Effacer le message, ce serait
+    // le perdre : il n'en existe aucune copie ailleurs. Il reste donc sur le serveur,
+    // comme si l'option n'existait pas, jusqu'à ce qu'un appareil le récupère.
+    enregistrerAppareil(destinataire, 'pc-1', 'PC', 'bureau');
+    const m = envoyer('personne ne l\'a');
+    const item = itemDe(m.id);
 
     db.prepare("UPDATE appareils SET vu_a = datetime('now', '-40 days') WHERE user_id = ?").run(destinataire);
     db.prepare("UPDATE remises SET cree_a = datetime('now', '-40 days') WHERE item_id = ?").run(item.id);
 
-    expect(purgerCeQuiPeutLEtre(destinataire)).toBe(1);
+    expect(purgerCeQuiPeutLEtre(destinataire)).toBe(0);
+    expect(purgerCeQuiPeutLEtre()).toBe(0);                    // le balayage global non plus
+    expect(messageExiste(m.id)).toBe(true);
+
+    // Le PC se rallume et le récupère : là, il peut partir.
+    expect(enAttentePour(destinataire, 'pc-1')).toEqual([item.id]);
+    expect(accuserReception(destinataire, 'pc-1', [item.id]).purges).toBe(1);
     expect(messageExiste(m.id)).toBe(false);
   });
 

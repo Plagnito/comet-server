@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { verifyPIN } from '../lock.js';
 import { useAuth } from '../auth.jsx';
 import Icon from './Icon.jsx';
+import { useFond } from '../fonds.js';
 
 export default function LockScreen({ onUnlock }) {
+  useFond();
   const { user, logout } = useAuth();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -18,7 +20,7 @@ export default function LockScreen({ onUnlock }) {
     <div className="auth">
       <div className="auth-card" style={{ textAlign: 'center' }}>
         <div className="brand-mark" style={{ margin: '0 auto 14px' }}><Icon name="lock" size={20} /></div>
-        <h1 style={{ margin: 0 }}>Comet verrouillé</h1>
+        <h1 style={{ margin: 0 }}>Crymios verrouillé</h1>
         <p className="sub" style={{ marginTop: 4 }}>{user?.displayName} — saisissez votre code</p>
         {error && <div className="alert">{error}</div>}
         <form onSubmit={submit}>

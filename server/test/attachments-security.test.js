@@ -107,6 +107,21 @@ describe('Pièces jointes — admission, intégrité et ressources', () => {
     expect((await request(server).get(`/api/attachments/${value}`).set('Authorization', `Bearer ${bob.token}`)).status).toBe(404);
     expect((await upload(value, bob)).status).toBe(409);
   });
+  it('ne garde ni le nom ni le type d’une pièce chiffrée, même envoyés par un ancien client', async () => {
+    const value = id();
+    const depot = await request(server).post('/api/attachments').set('Authorization', `Bearer ${alice.token}`)
+      .set('Content-Type', 'application/octet-stream').set('X-Transfer-Id', value).set('X-Size', '10')
+      .set('X-IV', 'test-iv').set('X-To', bob.email)
+      .set('X-Filename', encodeURIComponent('bilan-médical.pdf')).set('X-Mimetype', 'application/pdf')
+      .send(Buffer.from('ciphertext'));
+    expect(depot.status).toBe(201);
+    const ligne = db.prepare('SELECT filename, mimetype FROM attachments WHERE transfer_id = ?').get(value);
+    expect(ligne).toEqual({ filename: 'fichier', mimetype: 'application/octet-stream' });
+    const read = await request(server).get(`/api/attachments/${value}`).set('Authorization', `Bearer ${bob.token}`);
+    expect(read.status).toBe(200);
+    expect(read.headers['x-filename']).toBe('fichier');
+    expect(read.headers['x-mimetype']).toBe('application/octet-stream');
+  });
   it('préserve le webseed Range et les métadonnées torrent publiques', async () => {
     const value = id(); expect((await upload(value)).status).toBe(201);
     const read = await request(server).get(`/api/attachments/${value}/webseed`).set('Range', 'bytes=1-3');
@@ -119,6 +134,43 @@ describe('Pièces jointes — admission, intégrité et ressources', () => {
     expect((await request(server).get(`/api/attachments/${value}/webseed`)).status).toBe(200);
     expect((await request(server).get(`/api/attachments/${value}/webseed`)).status).toBe(404);
     expect(ledger(value)).toMatchObject({ size: 0, complete: 1 });
+  });
+  // Un téléchargement n'est compté qu'une fois écrit en entier. Sans réservation à son début,
+  // une requête arrivée pendant qu'il se termine passait encore le plafond (CI de #47, 23/11).
+  // Le blob est agrandi sur le disque pour que la réponse reste ouverte tant que le client ne lit pas.
+  const grossir = (value) => {
+    const nom = readdirSync(blobDir).find((n) => n.includes(value) && !n.endsWith('.torrent'));
+    writeFileSync(join(blobDir, nom), Buffer.alloc(16 * 1024 * 1024, 1));
+  };
+  const ouvrirSansLire = (value) => new Promise((resolve, reject) => {
+    const req = http.get(`http://127.0.0.1:${server.address().port}/api/attachments/${value}/webseed`, (res) => { res.pause(); resolve({ req, res }); });
+    req.once('error', reject);
+  });
+  it('un téléchargement en cours occupe sa place : le plafond ne se dépasse pas pendant qu’il se termine', async () => {
+    const value = id(); expect((await upload(value)).status).toBe(201);
+    await request(server).post('/api/attachments/config').set('Authorization', `Bearer ${alice.token}`).send({ transferId: value, maxDownloads: 1 });
+    grossir(value);
+    const premier = await ouvrirSansLire(value);
+    expect(premier.res.statusCode).toBe(200);
+    expect((await request(server).get(`/api/attachments/${value}/webseed`)).status).toBe(404);
+    // Le Range (torrent) n'est jamais compté ni bloqué.
+    expect((await request(server).get(`/api/attachments/${value}/webseed`).set('Range', 'bytes=0-3')).status).toBe(206);
+    await new Promise((resolve) => { premier.res.on('end', resolve); premier.res.resume(); });
+    await delay(50);
+    expect((await request(server).get(`/api/attachments/${value}/webseed`)).status).toBe(404); // compté puis purgé
+  });
+  it('un téléchargement interrompu rend sa place', async () => {
+    const value = id(); expect((await upload(value)).status).toBe(201);
+    await request(server).post('/api/attachments/config').set('Authorization', `Bearer ${alice.token}`).send({ transferId: value, maxDownloads: 1 });
+    grossir(value);
+    const coupe = await ouvrirSansLire(value);
+    expect(coupe.res.statusCode).toBe(200);
+    coupe.req.destroy();
+    await delay(100);
+    expect(db.prepare('SELECT downloads FROM large_transfers WHERE transfer_id = ?').get(value).downloads).toBe(0);
+    const entier = await request(server).get(`/api/attachments/${value}/webseed`).buffer(true).parse((res, cb) => { let n = 0; res.on('data', (c) => { n += c.length; }); res.on('end', () => cb(null, n)); });
+    expect(entier.status).toBe(200);
+    expect(entier.body).toBe(16 * 1024 * 1024);
   });
   it('refuse un transfert expiré avant le passage du nettoyage périodique', async () => {
     const value = id(); expect((await upload(value)).status).toBe(201);

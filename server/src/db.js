@@ -320,7 +320,7 @@ db.exec(`
     v TEXT NOT NULL DEFAULT ''
   );
 
-  -- Assistant IA via le connecteur (file de travaux). Comet met en file, le
+  -- Assistant IA via le connecteur (file de travaux). Crymios met en file, le
   -- connecteur récupère, appelle l'IA locale de l'org, puis renvoie la réponse.
   -- Désactivé par défaut (réglage ai_enabled). L'IA tourne CHEZ l'organisation.
   CREATE TABLE IF NOT EXISTS ai_jobs (
@@ -460,7 +460,7 @@ db.exec(`
   -- Pièces jointes du courrier venu du DEHORS.
   --
   -- À ne pas confondre avec la table "attachments" ci-dessus, qui est le repli chiffré
-  -- d'un transfert entre deux comptes Comet. Ici les octets arrivent en clair du réseau
+  -- d'un transfert entre deux comptes Crymios. Ici les octets arrivent en clair du réseau
   -- (ils l'ont déjà traversé), et ils sont conservés parce qu'un courrier dont on ne
   -- garde que le nom des pièces jointes n'est pas un courrier reçu.
   --
@@ -499,6 +499,16 @@ ensureColumn('users', 'can_pipelines', 'INTEGER NOT NULL DEFAULT 0');
 // la remise en file des travaux bloqués se déclenchait sur l'âge du travail et le
 // connecteur pouvait retraiter un travail qu'il était encore en train de traiter.
 ensureColumn('ai_jobs', 'claimed_at', 'TEXT');
+// Travail dont la question contient des messages E2EE DÉCHIFFRÉS par le client (agent
+// @ia d'un canal). Le serveur n'en garde rien au-delà du traitement : question effacée
+// dès la réponse du connecteur, réponse dès que le demandeur l'a lue (cf. routes/assistant.js).
+ensureColumn('ai_jobs', 'contexte_chiffre', 'INTEGER NOT NULL DEFAULT 0');
+// Rattrapage : avant ce marqueur, ces questions restaient en clair INDÉFINIMENT (et dans
+// chaque sauvegarde). On les reconnaît à l'en-tête fixe que l'agent de canal leur donne
+// (client/src/agent.js) ; une question encore en attente est marquée et sera effacée
+// à sa réponse.
+db.prepare("UPDATE ai_jobs SET contexte_chiffre = 1 WHERE contexte_chiffre = 0 AND prompt LIKE 'Tu es l''assistant IA intégré à Comet%'").run();
+db.prepare("UPDATE ai_jobs SET prompt = '', answer = NULL WHERE contexte_chiffre = 1 AND status IN ('done', 'error') AND (prompt <> '' OR answer IS NOT NULL)").run();
 ensureColumn('messages', 'scheduled_at', 'TEXT');
 ensureColumn('mail_items', 'snoozed_until', 'TEXT');
 ensureColumn('mail_items', 'assigned_to', 'INTEGER REFERENCES users(id) ON DELETE SET NULL'); // compte de reçu : membre assigné
@@ -514,6 +524,31 @@ ensureColumn('events', 'recurrence_until', 'TEXT');
 ensureColumn('events', 'room_announced', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'public_key', 'TEXT');
 ensureColumn('users', 'enc_private_key', 'TEXT');
+// Identité de signature de l'auteur (docs/signature-auteur.md) : clé publique Ed25519 et
+// graine scellée sous une clé dérivée de la clé privée RSA — illisible pour le serveur.
+ensureColumn('users', 'sign_public_key', 'TEXT');
+ensureColumn('users', 'enc_sign_key', 'TEXT');
+// Une clé RSA remplacée rend l'ancienne enveloppe inutilisable (elle est scellée sous la
+// clé privée qui disparaît). Le déclencheur couvre TOUS les chemins de remplacement,
+// présents et à venir, sauf une mise à jour qui fournit elle-même une nouvelle enveloppe.
+db.exec(`CREATE TRIGGER IF NOT EXISTS cle_signature_suit_cle_rsa
+  AFTER UPDATE OF public_key ON users
+  WHEN NEW.public_key IS NOT OLD.public_key AND NEW.enc_sign_key IS OLD.enc_sign_key
+  BEGIN UPDATE users SET sign_public_key = NULL, enc_sign_key = NULL WHERE id = NEW.id; END`);
+// Certificat de la clé de chiffrement (docs/confidentialite-persistante.md) : signature,
+// par l'identité Ed25519, de « comet-cle-chiffrement-v1\n<clé RSA> ». Il ne vaut que pour
+// CE couple de clés : changer l'une ou l'autre l'efface, sauf si la même écriture en pose
+// un neuf.
+ensureColumn('users', 'cert_cle_chiffrement', 'TEXT');
+db.exec(`CREATE TRIGGER IF NOT EXISTS certificat_suit_les_cles
+  AFTER UPDATE OF public_key, sign_public_key ON users
+  WHEN (NEW.public_key IS NOT OLD.public_key OR NEW.sign_public_key IS NOT OLD.sign_public_key)
+   AND NEW.cert_cle_chiffrement IS OLD.cert_cle_chiffrement
+  BEGIN UPDATE users SET cert_cle_chiffrement = NULL WHERE id = NEW.id; END`);
+// Paramètres KDF v2 (JSON), NULL = ancien mode où le mot de passe lui-même partait au
+// serveur. Pas de valeur par défaut : un compte existant n'est PAS migré tant que son
+// client n'a pas re-scellé la clé privée (cf. util/kdf.js, POST /auth/kdf-upgrade).
+ensureColumn('users', 'kdf', 'TEXT');
 ensureColumn('users', 'totp_secret', 'TEXT');
 ensureColumn('users', 'pending_totp_secret', 'TEXT');
 ensureColumn('users', 'pending_totp_until', 'INTEGER');
@@ -552,6 +587,18 @@ ensureColumn('users', 'password_set', 'INTEGER NOT NULL DEFAULT 1');
 // Adresse provisoire : compte créé sans adresse Comet choisie → l'email
 // est temporaire et l'utilisateur doit en choisir un (identité unifiée). 0 = définitif.
 ensureColumn('users', 'email_provisional', 'INTEGER NOT NULL DEFAULT 0');
+// Conservation du courrier chiffré : NULL = pas encore choisi (comptes existants : rien
+// n'est effacé), 0 = conserver, sinon nombre de mois. `conservation_depuis` date le choix :
+// l'effacement ne commence que 30 jours après, pour laisser le temps d'exporter.
+// ⚠️ PAS de DEFAULT sur la colonne : il s'appliquerait aussi aux comptes existants. Les
+// NOUVEAUX comptes reçoivent 12 mois par le déclencheur ci-dessous, quel que soit le
+// chemin de création (inscription, Atlas, futur).
+ensureColumn('users', 'conservation_mois', 'INTEGER');
+ensureColumn('users', 'conservation_depuis', 'TEXT');
+db.exec(`CREATE TRIGGER IF NOT EXISTS conservation_nouveaux_comptes
+  AFTER INSERT ON users
+  WHEN NEW.is_system = 0 AND NEW.is_box = 0 AND NEW.conservation_mois IS NULL
+  BEGIN UPDATE users SET conservation_mois = 12, conservation_depuis = datetime('now') WHERE id = NEW.id; END`);
 // Adresses e-mail PRO par organisation : <user>@<org>.mail, gérées par le responsable.
 // Implémentées comme des ALIAS Comet (alias_email → owner_id) ; on marque l'alias avec
 // l'org (aliases.org_id) pour les lister/retirer. Le domaine pro de chaque org :
@@ -686,6 +733,11 @@ ensureColumn('mail_accounts', 'provider', "TEXT NOT NULL DEFAULT 'imap'"); // 'i
 ensureColumn('mail_accounts', 'oauth_refresh', 'TEXT'); // jeton de rafraîchissement (scellé)
 ensureColumn('mail_accounts', 'oauth_access', 'TEXT');   // jeton d'accès courant (scellé)
 ensureColumn('mail_accounts', 'oauth_expiry', 'TEXT');   // expiration du jeton d'accès (UTC)
+// 1 = l'accès est définitivement perdu (autorisation OAuth révoquée/expirée, ou secret
+// scellé illisible) : on cesse de réessayer en boucle et l'utilisateur doit reconnecter.
+// Remis à 0 par une reconnexion réussie. DEFAULT 0 étiquette les comptes existants
+// comme « sains » : ceux qui ne le sont pas seront détectés au prochain essai.
+ensureColumn('mail_accounts', 'acces_perdu', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('tasks', 'assignee_id', 'INTEGER REFERENCES users(id)');
 ensureColumn('messages', 'is_encrypted', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('messages', 'ciphertext', 'TEXT');
@@ -771,6 +823,43 @@ db.exec(`
   END;
 `);
 
+// ── Catégories de courrier (dossiers personnels) + conservation ─────────────
+// Une catégorie est un dossier à soi : ses messages portent `folder = 'cat:<id>'`.
+// Ce choix réutilise tout ce qui existe déjà autour de `folder` (compteurs, liste,
+// déplacements, journal de synchronisation) au lieu d'ajouter une dimension parallèle.
+//
+// Conservation : passé `retention_days` jours DANS la catégorie, un message part à la
+// corbeille (`trash`) ou vers un autre dossier (`move` + `retention_target`). L'âge se
+// compte depuis l'ENTRÉE dans le dossier (`mail_items.folder_at`), pas depuis l'envoi :
+// sinon un message de trois mois classé aujourd'hui dans « 7 jours » disparaîtrait à la
+// minute, et une chaîne A → B → corbeille sauterait l'étape B.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS mail_categories (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name             TEXT NOT NULL,
+    color            TEXT NOT NULL DEFAULT '#5b6cff',
+    retention_days   INTEGER,                 -- NULL = conserver indéfiniment
+    retention_action TEXT,                    -- 'trash' | 'move' | NULL
+    retention_target TEXT,                    -- dossier cible si 'move' : inbox | archive | cat:<id>
+    keep_starred     INTEGER NOT NULL DEFAULT 1, -- les messages étoilés échappent à la conservation
+    created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_mail_categories_user ON mail_categories(user_id);
+`);
+ensureColumn('mail_items', 'folder_at', 'TEXT');   // entrée dans le dossier courant (NULL = depuis la création)
+ensureColumn('mail_rules', 'match_subject', 'TEXT'); // mot dans l'objet (courrier lisible par le serveur seulement)
+db.exec(`
+  -- Un trigger plutôt que du code : mail_items change de dossier depuis une dizaine
+  -- d'endroits (règles, report, déplacement manuel, conservation, boîtes partagées).
+  CREATE TRIGGER IF NOT EXISTS trg_mail_items_dossier AFTER UPDATE OF folder ON mail_items
+  WHEN NEW.folder IS NOT OLD.folder
+  BEGIN
+    UPDATE mail_items SET folder_at = datetime('now') WHERE id = NEW.id;
+  END;
+  CREATE INDEX IF NOT EXISTS idx_mail_items_folder_at ON mail_items(folder, folder_at);
+`);
+
 // Ne conserver que le DERNIER changement par élément. Sûr sans seuil de
 // resynchronisation : un client au curseur C veut les éléments dont le dernier
 // changement est postérieur à C — les états intermédiaires ne lui apprennent rien.
@@ -832,7 +921,7 @@ export const SYSTEM_EMAIL = 'equipe@comet.mail';
 export const INBOUND_SENDER_EMAIL = 'facteur@comet.mail';
 
 export function seed() {
-  ensureUser({ email: SYSTEM_EMAIL, name: 'Équipe Comet', password: Math.random().toString(36).slice(2), color: '#7c3aed', system: 1 });
+  ensureUser({ email: SYSTEM_EMAIL, name: 'Équipe Crymios', password: Math.random().toString(36).slice(2), color: '#7c3aed', system: 1 });
   ensureUser({ email: INBOUND_SENDER_EMAIL, name: 'Courrier externe', password: Math.random().toString(36).slice(2), color: '#64748b', system: 1 });
   // Comptes de démo (« entreprise par défaut ») : DÉSACTIVÉS — chaque utilisateur
   // arrive sans org (Comet personnel), et ne voit des collègues qu'après avoir

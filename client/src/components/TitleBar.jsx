@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import Icon from './Icon.jsx';
+import Marque from './Marque.jsx';
 
 // Barre de titre custom (look natif Windows) — visible uniquement dans l'app de bureau.
 // Boutons fenêtre via le pont Electron ; glyphes Segoe Fluent Icons (natifs Windows).
@@ -15,7 +15,7 @@ export default function TitleBar() {
   const c = wc();
   return (
     <div className="titlebar" onDoubleClick={() => c?.maximize()}>
-      <div className="tb-brand"><Icon name="comet" filled size={14} /> <span>Comet</span></div>
+      <div className="tb-brand"><Marque size={16} /> <span>Crymios</span></div>
       <div className="tb-spacer" />
       <div className="tb-btns">
         <button className="tb-btn" title="Réduire" onClick={() => c?.minimize()}><span className="tb-ico">{''}</span></button>

@@ -77,7 +77,7 @@ export function createWebSeedTorrent(data, { name, webSeedUrl, pieceLength } = {
 
   // Torrent « trackerless » : pas d'« announce » (web-seed + DHT). « url-list » = web-seed.
   const torrent = {
-    'created by': 'Comet',
+    'created by': 'Crymios',
     'creation date': Math.floor(Date.now() / 1000),
     info,
     'url-list': String(webSeedUrl),
@@ -92,7 +92,7 @@ function assemble({ length, name, pieceLength, hashes, webSeedUrl }) {
   const info = { length, name: String(name || 'fichier'), 'piece length': pieceLength, pieces };
   const infoHash = createHash('sha1').update(bencode(info)).digest('hex');
   const torrent = {
-    'created by': 'Comet',
+    'created by': 'Crymios',
     'creation date': Math.floor(Date.now() / 1000),
     info,
     'url-list': String(webSeedUrl),

@@ -103,6 +103,12 @@ For now the app is built from this repository: `npm install` at the root, then
 - **Your password is also your encryption key.** If it is lost, your encrypted mail is lost
   with it: no administrator can recover it. That is the price of a server that cannot read
   what it keeps.
+- **Your password does not leave your device.** The server only receives a key derived from
+  it, which cannot unwrap your private key; an older account is migrated at its next
+  sign-in. Two limits remain: the server's administrator can still try to guess a password
+  offline (choose a long one), and a malicious server that serves the web or desktop
+  interface could alter it. Only the Android app, which ships its own code, avoids that
+  second risk.
 - Mail from outside (a Gmail or Outlook account linked to Comet) arrives in clear text from
   the network, as it does everywhere else. Comet flags every such message.
 - Files larger than 50 MB are sent **unencrypted** (hosted by the server and shared as a

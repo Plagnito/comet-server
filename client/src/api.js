@@ -4,7 +4,8 @@ let memoryToken = null;
 let pendingAuthChanges = 0;
 let deferredExpiry = null;
 const AUTH_RESPONSES = new Set(['/auth/login', '/auth/register', '/auth/2fa/verify', '/auth/2fa/setup',
-  '/auth/2fa/enable', '/auth/2fa/disable', '/auth/keys', '/auth/set-password', '/auth/reset-password']);
+  '/auth/2fa/enable', '/auth/2fa/disable', '/auth/keys', '/auth/set-password', '/auth/reset-password',
+  '/auth/2fa/passkey/verify', '/auth/passkeys', '/auth/passkeys/supprimer']);
 for (const storage of ['localStorage', 'sessionStorage']) {
   for (const key of [TOKEN_KEY, 'comet.privkey']) {
     try { globalThis[storage]?.removeItem(key); } catch {}
@@ -22,7 +23,46 @@ const expireSession = () => {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('comet:auth-expired'));
 };
 
-async function request(method, path, body) {
+// ── Box maison : le courrier par le canal chiffré ────────────────────────────
+// Quand un canal chiffré vers la box est ouvert (boxcanal-app.js), les lectures et
+// modifications du courrier passent par lui : le central ne voit que des octets chiffrés.
+// La box répond 409 « central » pour un message que le central garde encore ; la requête
+// repart alors au central, normalement. Toute panne du canal fait de même.
+let transportBox = null;
+export const definirTransportBox = (f) => { transportBox = f; };
+const POUR_LA_BOX = [
+  ['GET', /^\/mail(\?.*)?$/], ['GET', /^\/mail\/(counts|sync)(\?.*)?$/],
+  ['GET', /^\/mail\/\d+$/], ['PATCH', /^\/mail\/\d+$/], ['DELETE', /^\/mail\/\d+$/],
+  ['POST', /^\/mail\/\d+\/snooze$/],
+];
+
+const pourLaBox = (method, path) => !!transportBox && POUR_LA_BOX.some(([m, re]) => m === method && re.test(path));
+
+async function parLaBox(method, path, body) {
+  let r;
+  try {
+    const chemin = path.slice('/mail'.length);
+    r = await transportBox(method, chemin.startsWith('/') ? chemin : `/${chemin}`, body);
+  } catch { return undefined; }
+  if (!r || r.statut === 409) return undefined;
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('comet:box', { detail: 'canal' }));
+  if (r.statut >= 400) {
+    const err = new Error((r.donnees && r.donnees.error) || `Erreur ${r.statut}`);
+    err.status = r.statut; err.data = r.donnees;
+    throw err;
+  }
+  return r.donnees;
+}
+
+// ⚠️ Le chemin ordinaire reste SYNCHRONE jusqu'à la lecture du jeton : un `await` ici, même
+// vide, ferait partir une requête lancée juste avant un renouvellement de session avec le
+// NOUVEAU jeton, et sa vieille réponse 401 l'effacerait (test auth-memory).
+function request(method, path, body) {
+  if (!pourLaBox(method, path)) return requeteReseau(method, path, body);
+  return parLaBox(method, path, body).then((v) => (v !== undefined ? v : requeteReseau(method, path, body)));
+}
+
+async function requeteReseau(method, path, body) {
   const headers = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -37,12 +77,18 @@ async function request(method, path, body) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
+  // Box maison : le serveur dit qui a servi la boîte (la box, ou lui seul parce qu'elle
+  // est injoignable). L'interface l'annonce plutôt que de montrer une boîte partielle
+  // comme si c'était toute la boîte.
+  const parLaBox = res.headers.get('X-Comet-Box');
+  if (parLaBox && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('comet:box', { detail: parLaBox }));
+
   let data = null;
   const text = await res.text();
   if (text) { try { data = JSON.parse(text); } catch { data = text; } }
 
   if (!res.ok) {
-    if (res.status === 401 && token && token === getToken() && !['/auth/login', '/auth/2fa/verify'].includes(path)) {
+    if (res.status === 401 && token && token === getToken() && !['/auth/login', '/auth/2fa/verify', '/auth/2fa/passkey/options', '/auth/2fa/passkey/verify'].includes(path)) {
       if (pendingAuthChanges) deferredExpiry = token; else expireSession();
     }
     const err = new Error((data && data.error) || `Erreur ${res.status}`);

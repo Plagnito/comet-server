@@ -65,6 +65,18 @@ db.exec(`
     cree_le        INTEGER NOT NULL        -- ms epoch
   );
   CREATE INDEX IF NOT EXISTS idx_federation_envois_attente ON federation_envois(etat, prochain_essai);
+
+  -- Dernière attestation de clé reçue pour chaque correspondant distant (l'enregistrement
+  -- tel que son serveur l'a signé, vérifié avant d'être retenu). Elle ne sert QUE lorsque
+  -- ce serveur est injoignable : un correspondant déjà connu peut alors quand même lui
+  -- écrire, le message attend dans la file d'envoi. Jamais en cas de refus ou de
+  -- signature fausse. Voir LIMITES.attestationSecours.
+  CREATE TABLE IF NOT EXISTS federation_attestations (
+    adresse         TEXT PRIMARY KEY,
+    domaine         TEXT NOT NULL,
+    enregistrement  TEXT NOT NULL,         -- JSON { adresse, cle, date, signature, … }
+    recue_le        INTEGER NOT NULL       -- ms epoch
+  );
 `);
 
 const colonnes = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));

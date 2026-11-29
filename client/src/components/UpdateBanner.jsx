@@ -45,7 +45,7 @@ export default function UpdateBanner() {
       border: '1px solid #33407a', boxShadow: '0 8px 30px rgba(0,0,0,.35)', fontSize: 13.5,
     }}>
       <span style={{ flex: 1 }}>
-        Une nouvelle version de Comet{nativeReady.version ? ` (${nativeReady.version})` : ''} est prête.
+        Une nouvelle version de Crymios{nativeReady.version ? ` (${nativeReady.version})` : ''} est prête.
       </span>
       <button onClick={restart} style={{
         background: '#5b6cff', color: '#fff', border: 0, borderRadius: 8,

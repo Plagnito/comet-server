@@ -78,7 +78,7 @@ export default function ExtMail({ account, reloadKey, onChanged }) {
         </div>
         {(syncErr || account.lastError) && (
           <div className="ext-warn" title={syncErr || account.lastError}>
-            ⚠ Synchro en échec : {(syncErr || account.lastError).slice(0, 120)}
+            ⚠ {account.accesPerdu ? 'Accès perdu' : 'Synchro en échec'} : {(syncErr || account.lastError).slice(0, 200)}
           </div>
         )}
         {msgs.length === 0 && !loading && (

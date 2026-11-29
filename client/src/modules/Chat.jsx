@@ -4,7 +4,7 @@ import { useAuth } from '../auth.jsx';
 import { randomChannelKey, wrapKeyFor, unwrapKey, encryptWithKeyB64, decryptWithKeyB64, normalizeEmail } from '../crypto.js';
 import { Avatar } from '../components/shell-meta.jsx';
 import Icon from '../components/Icon.jsx';
-import { runAgent, createPlanPipeline, runLowActions, highActions } from '../agent.js';
+import { runAgent, createPlanPipeline, runLowActions, highActions, texteConsentementAgent } from '../agent.js';
 
 const fmtTime = (s) => new Date(s.replace(' ', 'T') + 'Z').toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const AGENT_TAG = '§IA§'; // marqueur des messages de l'assistant (dans le corps chiffre)
@@ -24,6 +24,9 @@ export default function Chat({ chatPing, openCompose, openChannelId, onChannelOp
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentCtx, setAgentCtx] = useState(() => { try { return Number(localStorage.getItem('comet.agentContext')) || 50; } catch { return 50; } });
   const pendingRef = useRef({}); // channelId -> [actions à hautes permissions en attente]
+  // Canaux pour lesquels l'utilisateur a consenti, CETTE session, à envoyer le contexte
+  // déchiffré à l'IA (loi E2EE-COMPUTE : consentement explicite, destinataire nommé).
+  const consentementsIaRef = useRef(new Set());
   const scrollRef = useRef(null);
 
   const [generalPending, setGeneralPending] = useState(false);
@@ -131,9 +134,19 @@ export default function Chat({ chatPing, openCompose, openChannelId, onChannelOp
     if (/^(oui|ok|confirme|confirmer|vas[- ]?y|d'accord)\b/i.test(request) && (pendingRef.current[chanId] || []).length) {
       return confirmHigh(chanId, k);
     }
+    const transcript = messages.filter((m) => !m.text?.startsWith(AGENT_TAG)).map((m) => ({ who: m.from?.displayName || 'Membre', text: m.text }));
+    // Rien ne sort du chiffrement de bout en bout sans un oui explicite qui nomme le
+    // destinataire. Une infobulle ne suffisait pas : mentionner @ia envoyait aussitôt
+    // les messages déchiffrés, ceux des autres membres compris.
+    if (!consentementsIaRef.current.has(chanId)) {
+      const ok = window.confirm(texteConsentementAgent({
+        canal: active.name, nbMessages: Math.min(agentCtx, transcript.length), hote: window.location.host,
+      }));
+      if (!ok) return;
+      consentementsIaRef.current.add(chanId);
+    }
     setAgentBusy(true);
     try {
-      const transcript = messages.filter((m) => !m.text?.startsWith(AGENT_TAG)).map((m) => ({ who: m.from?.displayName || 'Membre', text: m.text }));
       const res = await runAgent({ request, transcript, contextSize: agentCtx });
       const lines = [];
       if (res.reply) lines.push(res.reply);
@@ -253,7 +266,7 @@ export default function Chat({ chatPing, openCompose, openChannelId, onChannelOp
           <form className="modal" onSubmit={createChannel}>
             <h3>Nouveau canal</h3>
             <div className="field"><label>Nom du canal *</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="ex. Marketing" autoFocus /></div>
-            <div className="field"><label>Membres (e-mails)</label><input value={form.members} onChange={(e) => setForm({ ...form, members: e.target.value })} placeholder="lea@comet.mail, marc@comet.mail" /></div>
+            <div className="field"><label>Membres (e-mails)</label><input value={form.members} onChange={(e) => setForm({ ...form, members: e.target.value })} placeholder="lea@crymios.mail, marc@crymios.mail" /></div>
             <div className="setting-desc">Vous êtes ajouté automatiquement. La clé du canal est chiffrée pour chaque membre.</div>
             <div className="modal-foot">
               <button type="button" className="btn ghost" onClick={() => setCreating(false)}>Annuler</button>

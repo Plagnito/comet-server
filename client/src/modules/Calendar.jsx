@@ -188,7 +188,7 @@ export default function Calendar() {
                 </div>
                 <div className="field" style={{ marginTop: 12 }}>
                   <label>Inviter (e-mails séparés par des virgules)</label>
-                  <input value={form.invitees} onChange={(e) => setForm({ ...form, invitees: e.target.value })} placeholder="lea@comet.mail, marc@comet.mail" />
+                  <input value={form.invitees} onChange={(e) => setForm({ ...form, invitees: e.target.value })} placeholder="lea@crymios.mail, marc@crymios.mail" />
                 </div>
                 {splitEmails(form.invitees).length > 0 && (
                   <button type="button" className="btn ghost" style={{ marginTop: 8 }} onClick={checkFreeBusy}><Icon name="clock" size={15} /> Vérifier les disponibilités</button>

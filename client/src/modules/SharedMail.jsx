@@ -257,7 +257,7 @@ export default function SharedMail({ box, reloadKey, onChanged }) {
         <div className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) setComposing(null); }}>
           <form className="modal compose-ext" onSubmit={send}>
             <h3>Écrire depuis <b>{box.address}</b> <span className="verified"><Icon name="lock" size={12} /> Chiffré</span></h3>
-            <div className="field"><label>À</label><input value={composing.to} onChange={(e) => setComposing({ ...composing, to: e.target.value })} placeholder="lea@comet.mail, marc@comet.mail" autoFocus /></div>
+            <div className="field"><label>À</label><input value={composing.to} onChange={(e) => setComposing({ ...composing, to: e.target.value })} placeholder="lea@crymios.mail, marc@crymios.mail" autoFocus /></div>
             <div className="field"><label>Cc</label><input value={composing.cc} onChange={(e) => setComposing({ ...composing, cc: e.target.value })} /></div>
             <div className="field"><label>Objet</label><input value={composing.subject} onChange={(e) => setComposing({ ...composing, subject: e.target.value })} /></div>
             <div className="field"><label>Message</label><textarea rows={8} value={composing.body} onChange={(e) => setComposing({ ...composing, body: e.target.value })} /></div>

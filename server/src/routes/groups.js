@@ -1,11 +1,17 @@
 import { Router } from 'express';
+import { randomBytes } from 'node:crypto';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 
+import { adresseEnregistree, adresseReservee, DOMAINE_NOUVEAUX } from '../services/address-reservation.js';
 const router = Router();
 router.use(authRequired);
 
-const norm = (e) => { let v = String(e || '').trim().toLowerCase(); if (v && !v.includes('@')) v = `${v}@comet.mail`; return v; };
+const norm = (e) => adresseEnregistree(e); // nom nu ou adresse maison (crymios.mail = comet.mail)
+const ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'; // 32 signes, sans ambiguïté l/1 o/0
+export function suffixeListe() {
+  return [...randomBytes(10)].map((b) => ALPHABET[b & 31]).join(''); // 50 bits
+}
 const slug = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '').slice(0, 16) || 'liste';
 
 function membersOf(groupId) {
@@ -34,10 +40,11 @@ router.post('/', (req, res) => {
   if (!name) return res.status(400).json({ error: 'Nom requis' });
   let email;
   for (let i = 0; i < 6; i++) {
-    const cand = `${slug(name)}-${Math.random().toString(36).slice(2, 5)}@comet.mail`;
-    const taken = db.prepare('SELECT 1 FROM groups WHERE group_email = ?').get(cand)
-      || db.prepare('SELECT 1 FROM users WHERE email = ?').get(cand)
-      || db.prepare('SELECT 1 FROM aliases WHERE alias_email = ?').get(cand);
+    // Suffixe imprévisible : l'adresse d'une liste se développe en adresses de membres
+    // pour qui la connaît (/users/recipients). Avant : 3 caractères de Math.random,
+    // 46 656 possibilités par nom, balayées en moins d'une minute.
+    const cand = `${slug(name)}-${suffixeListe()}@${DOMAINE_NOUVEAUX}`;
+    const taken = adresseReservee(cand); // comptes, alias et listes, sous les deux domaines maison
     if (!taken) { email = cand; break; }
   }
   if (!email) return res.status(500).json({ error: 'Génération impossible' });

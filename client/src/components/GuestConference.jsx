@@ -98,7 +98,7 @@ export default function GuestConference() {
               <button className="btn"><Icon name="video" size={16} /> Rejoindre la réunion</button>
             </form>
             {error && <div className="conf-error">{error}</div>}
-            <div className="guest-foot">Audio/vidéo pair-à-pair, non enregistrés. Propulsé par <b>Comet</b>.</div>
+            <div className="guest-foot">Audio/vidéo pair-à-pair, non enregistrés. Propulsé par <b>Crymios</b>.</div>
           </>
         )}
       </div>

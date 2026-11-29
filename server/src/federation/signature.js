@@ -63,6 +63,10 @@ export function empreinte(clePubliqueB64) {
 // Clé publique d'un compte, telle que son serveur l'atteste. Le client la vérifie avec la
 // clé du serveur : son propre serveur, qui la lui relaie, ne peut pas la remplacer.
 export const texteCle = ({ adresse, cle, date }) => ['comet-cle-v1', String(adresse).toLowerCase(), cle, date].join('\n');
+// v2 : la clé de signature de l'auteur (docs/signature-auteur.md §7), vide si le compte
+// n'en a pas encore. La v1 reste fournie pour les serveurs qui ne lisent pas la v2.
+export const texteCle2 = ({ adresse, cle, cleSignature, date }) =>
+  ['comet-cle-v2', String(adresse).toLowerCase(), cle, cleSignature || '', date].join('\n');
 // Rotation : la NOUVELLE clé du domaine, signée par l'ANCIENNE.
 export const texteRotation = ({ domaine, nouvelle, date }) => ['comet-rotation-v1', String(domaine).toLowerCase(), nouvelle, date].join('\n');
 

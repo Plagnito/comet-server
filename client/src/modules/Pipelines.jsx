@@ -154,7 +154,7 @@ export default function Pipelines() {
             <h3>Nouveau projet · {active.stages[projForm.stageIndex]}</h3>
             <div className="field"><label>Titre *</label><input value={projForm.title} onChange={(e) => setProjForm({ ...projForm, title: e.target.value })} autoFocus /></div>
             <div className="field"><label>Description</label><textarea rows={3} value={projForm.description} onChange={(e) => setProjForm({ ...projForm, description: e.target.value })} /></div>
-            <div className="field"><label>Responsable (e-mail, vous par défaut)</label><input value={projForm.responsable} onChange={(e) => setProjForm({ ...projForm, responsable: e.target.value })} placeholder="lea@comet.mail" /></div>
+            <div className="field"><label>Responsable (e-mail, vous par défaut)</label><input value={projForm.responsable} onChange={(e) => setProjForm({ ...projForm, responsable: e.target.value })} placeholder="lea@crymios.mail" /></div>
             <div className="modal-foot"><button type="button" className="btn ghost" onClick={() => setProjForm(null)}>Annuler</button><button className="btn">Ajouter</button></div>
           </form>
         </div>

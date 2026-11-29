@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
+import { adresseReservee, adresseEnregistree, adresseNouvelle } from '../services/address-reservation.js';
 import { notifyUser } from '../ws.js';
+import { parentAutorise } from '../services/mail.js';
 
 const router = Router();
 router.use(authRequired);
@@ -15,8 +17,7 @@ const snippet = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 140)
 function normAddr(raw) {
   let e = String(raw || '').trim().toLowerCase();
   if (!e) return '';
-  if (!e.includes('@')) e = `${e}@comet.mail`;
-  return e;
+  return adresseEnregistree(e); // nom nu ou adresse maison (crymios.mail = comet.mail)
 }
 function emailToId(raw) {
   const e = normAddr(raw);
@@ -90,13 +91,18 @@ router.get('/', (req, res) => {
 // et fournit la clé de boîte enveloppée pour chaque membre (dont le créateur).
 router.post('/', (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 80);
-  const address = normAddr(req.body.address);
+  const address = adresseNouvelle(req.body.address); // une boîte créée désormais : @crymios.mail
   const publicKey = String(req.body.publicKey || '');
   const wrappedPrivateKey = String(req.body.wrappedPrivateKey || '');
   const members = req.body.members || {}; // { email: encKey }
   if (!name || !address) return res.status(400).json({ error: 'Nom et adresse requis' });
   if (!publicKey || !wrappedPrivateKey) return res.status(400).json({ error: 'Identité de boîte manquante' });
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(address)) return res.status(409).json({ error: 'Cette adresse est déjà utilisée' });
+  // Une adresse appartient à un espace de noms commun : comptes, alias (même
+  // désactivés) et listes de diffusion. Sans ce contrôle, une boîte partagée créée
+  // sous l'alias d'un tiers le masque, car la résolution du courrier cherche d'abord
+  // dans users puis dans aliases (détournement des futurs messages).
+  const reservee = adresseReservee(address);
+  if (reservee) return res.status(409).json({ error: 'Cette adresse est déjà utilisée' });
 
   const entries = Object.entries(members).map(([email, encKey]) => ({ id: emailToId(email), encKey })).filter((x) => x.id && x.encKey);
   if (!entries.some((e) => e.id === req.user.id)) return res.status(400).json({ error: 'Le créateur doit être membre' });
@@ -223,14 +229,15 @@ router.post('/:id/send', (req, res) => {
   if (toIds.length + ccIds.length === 0) return res.status(400).json({ error: 'Aucun destinataire valide' });
 
   let threadId = randomUUID();
-  if (inReplyTo) { const p = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(inReplyTo); if (p) threadId = p.thread_id; }
+  const parent = parentAutorise(boxId, inReplyTo); // un message de CETTE boîte, sinon nouveau fil
+  if (parent) threadId = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(parent).thread_id;
 
   let messageId;
   db.exec('BEGIN');
   try {
     const info = db.prepare(
       "INSERT INTO messages (thread_id, sender_id, subject, body, in_reply_to, is_sent, is_encrypted, ciphertext, iv) VALUES (?, ?, '', '', ?, 1, 1, ?, ?)"
-    ).run(threadId, boxId, inReplyTo || null, ciphertext, iv);
+    ).run(threadId, boxId, parent, ciphertext, iv);
     messageId = info.lastInsertRowid;
     const insR = db.prepare('INSERT INTO recipients (message_id, user_id, kind) VALUES (?, ?, ?)');
     for (const id of toIds) insR.run(messageId, id, 'to');
@@ -299,7 +306,7 @@ export function anciennesCles(box) {
   try { const l = JSON.parse(box.box_old_keys || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
 }
 router.delete('/:id/members/:userId', (_req, res) => res.status(410).json({
-  error: 'Retirer un membre fait désormais tourner les clés de la boîte : mettez Comet à jour.', code: 'rotation-requise',
+  error: 'Retirer un membre fait désormais tourner les clés de la boîte : mettez Crymios à jour.', code: 'rotation-requise',
 }));
 router.post('/:id/members/:userId/retrait', (req, res) => {
   const m = membership(req.params.id, req.user.id);

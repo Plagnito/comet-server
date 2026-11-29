@@ -126,7 +126,17 @@ l'ordre croissant. Les deux personnes voient le même numéro.
 - Métadonnées visibles des deux serveurs : qui écrit à qui, quand, taille.
 - Premier contact : TLS + TOFU, tant que le numéro de sécurité n'est pas comparé.
 - Pas de confidentialité persistante (clés RSA statiques des comptes).
-- Expéditeur non signé : le serveur émetteur garantit le « De » de ses comptes. Le numéro de
-  sécurité vérifie les clés, pas l'auteur d'un message. Décisions et pistes :
-  [`docs/security-model.md`](../../../docs/security-model.md).
+- Auteur : les messages sont signés par l'appareil de l'auteur et vérifiés par celui du
+  destinataire ([`docs/signature-auteur.md`](../../../docs/signature-auteur.md)). La clé de
+  signature d'un compte distant arrive attestée par son serveur (`comet-cle-v2`, `signature2`,
+  à côté de la v1 pour les serveurs anciens) et dans la livraison (`de.cleSignature`).
+- Clé de chiffrement certifiée ([`docs/confidentialite-persistante.md`](../../../docs/confidentialite-persistante.md) §2) :
+  `/v1/cles` rend aussi `certificat`, la signature Ed25519 par l'IDENTITÉ du compte de
+  `comet-cle-chiffrement-v1
+<clé RSA>`. Il ne fait pas partie de l'attestation du serveur :
+  signé par la personne, il ne peut pas être forgé par un serveur, seulement retiré. Le
+  serveur qui relaie le vérifie (faux → l'adresse part en erreur, jamais en clair) ; l'appareil
+  le revérifie avec la clé d'identité attestée en v2, et applique la même table qu'à un compte
+  de son propre serveur (substitution bloquée, identité changée ou certificat disparu à
+  confirmer). Sans attestation v2, rien n'est déduit.
 - v1 : ni pièces jointes, ni envoi programmé, ni messages éphémères vers un autre serveur.

@@ -18,6 +18,10 @@
 //                                       http n'y est admis que vers une adresse locale/privée.
 //   COMET_FEDERATION_DEBIT=60           livraisons admises par minute et par serveur distant.
 
+// Le domaine interne historique ; depuis le renommage en Crymios, les DEUX domaines maison
+// (util/domaines.js) sont internes et équivalents.
+import { estDomaineMaison } from '../util/domaines.js';
+
 export const DOMAINE_INTERNE = 'comet.mail';
 
 const liste = (v) => String(v || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -28,7 +32,7 @@ export const DOMAINE_VALIDE = /^(?=.{3,253}$)(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
 export function domaineLocal() {
   const d = String(process.env.COMET_DOMAINE || '').trim().toLowerCase();
-  return d && DOMAINE_VALIDE.test(d) && d !== DOMAINE_INTERNE ? d : null;
+  return d && DOMAINE_VALIDE.test(d) && !estDomaineMaison(d) ? d : null;
 }
 
 export const federationActive = () => !!domaineLocal();
@@ -69,7 +73,17 @@ export const LIMITES = Object.freeze({
   delai: 8000,                    // délai réseau d'un appel sortant
   essaisPendant: 48 * 3600 * 1000, // la file réessaie pendant 48 h
   cacheDecouverte: 10 * 60 * 1000, // un /.well-known lu est réutilisé 10 min
-  cacheAbsent: 60 * 60 * 1000,    // « pas de Comet ici » est retenu 1 h
+  cacheAbsent: 60 * 60 * 1000,    // « pas de Crymios ici » est retenu 1 h
+  // Relectures FORCÉES (signature qui ne colle pas : rotation possible chez le pair) :
+  // au plus 5 par minute et par domaine. Sans quota, chaque requête mal signée au nom
+  // d'un domaine faisait relire son /.well-known : n'importe qui pouvait faire marteler
+  // un domaine tiers par ce serveur. Une vraie rotation n'en demande qu'une, et reste
+  // donc vue immédiatement.
+  rechargementsParMinute: 5,
+  // Serveur d'un correspondant injoignable : on chiffre avec la dernière clé qu'il nous a
+  // attestée, si elle a moins de 30 jours. Au-delà, trop de choses ont pu changer chez lui
+  // (clé renouvelée, compte fermé) pour l'utiliser sans lui redemander.
+  attestationSecours: 30 * 24 * 3600 * 1000,
 });
 
 // « camille@serveur-a.fr » → { local: 'camille', domaine: 'serveur-a.fr' }
@@ -91,7 +105,7 @@ export function adresseFederee(emailLocal) {
   const dom = domaineLocal();
   const p = decouper(emailLocal);
   if (!dom || !p) return null;
-  if (p.domaine !== DOMAINE_INTERNE && p.domaine !== dom) return null;
+  if (!estDomaineMaison(p.domaine) && p.domaine !== dom) return null;
   return `${p.local}@${dom}`;
 }
 
@@ -107,5 +121,5 @@ export function versAdresseInterne(adresse) {
 // Le domaine relève-t-il potentiellement de la fédération ? (ni interne, ni le nôtre)
 export function estDomaineDistant(domaine) {
   const d = String(domaine || '').toLowerCase();
-  return federationActive() && d !== DOMAINE_INTERNE && d !== domaineLocal() && DOMAINE_VALIDE.test(d);
+  return federationActive() && !estDomaineMaison(d) && d !== domaineLocal() && DOMAINE_VALIDE.test(d);
 }

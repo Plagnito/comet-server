@@ -24,8 +24,8 @@ export function enqueueMail(accountId, userId, payload) {
   return info.lastInsertRowid;
 }
 
-function notifyOut(userId, outboxId, ok, error) {
-  try { notifyUser(userId, { type: 'mail:sent', outboxId, ok, error: error || null }); } catch { /* WS absent */ }
+function notifyOut(userId, outboxId, ok, error, definitif = false) {
+  try { notifyUser(userId, { type: 'mail:sent', outboxId, ok, error: error || null, definitif }); } catch { /* WS absent */ }
 }
 
 function markFailed(id, err, attempts) {
@@ -63,9 +63,12 @@ export async function runOutboxTick() {
       } catch (e) {
         const attempts = row.attempts + 1;
         const msg = String(e && e.message ? e.message : e).slice(0, 300);
-        if (attempts >= MAX_ATTEMPTS) {
+        // Accès au compte perdu (autorisation révoquée, secret illisible) : réessayer
+        // pendant 40 min ne sert à rien — on échoue tout de suite, avec la consigne.
+        const definitif = !!(e && e.definitif);
+        if (definitif || attempts >= MAX_ATTEMPTS) {
           markFailed(row.id, msg, attempts);
-          notifyOut(row.user_id, row.id, false, msg);
+          notifyOut(row.user_id, row.id, false, msg, definitif);
         } else {
           const delay = BACKOFF_MS[Math.min(attempts - 1, BACKOFF_MS.length - 1)];
           const next = new Date(Date.now() + delay).toISOString();

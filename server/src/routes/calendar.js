@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { voit } from '../services/visibilite.js';
+import { adresseEnregistree } from '../services/address-reservation.js';
 
 const router = Router();
 router.use(authRequired);
@@ -9,7 +10,7 @@ router.use(authRequired);
 function emailToId(raw) {
   let e = String(raw || '').trim().toLowerCase();
   if (!e) return null;
-  if (!e.includes('@')) e = `${e}@comet.mail`;
+  e = adresseEnregistree(e); // nom nu ou adresse maison (crymios.mail = comet.mail)
   return db.prepare('SELECT id FROM users WHERE email = ?').get(e)?.id || null;
 }
 
@@ -34,10 +35,17 @@ const roomView = (id) => (id ? db.prepare('SELECT id, name, location, color FROM
 // Conflit de salle : un autre événement réserve la même salle sur un créneau qui chevauche.
 function roomConflict(roomId, startsAt, endsAt, excludeId = null) {
   if (!roomId) return null;
-  let sql = 'SELECT id, title, starts_at AS startsAt, ends_at AS endsAt FROM events WHERE room_id = ? AND starts_at < ? AND ends_at > ?';
+  let sql = 'SELECT id, owner_id AS ownerId, title, starts_at AS startsAt, ends_at AS endsAt FROM events WHERE room_id = ? AND starts_at < ? AND ends_at > ?';
   const params = [roomId, endsAt, startsAt];
   if (excludeId) { sql += ' AND id != ?'; params.push(excludeId); }
   return db.prepare(sql).get(...params) || null;
+}
+
+// Ce que le demandeur voit d'un créneau qui bloque la salle : le titre n'est montré qu'à
+// son propriétaire, comme dans /rooms/:id/bookings. Avant, le 409 le donnait à quiconque
+// tentait de réserver la même salle au même moment : lire l'agenda d'autrui à tâtons.
+export function conflitVisible(clash, meId) {
+  return { title: clash.ownerId === meId ? clash.title : 'Occupé', startsAt: clash.startsAt, endsAt: clash.endsAt };
 }
 
 const view = (e, meId, occ = null) => {
@@ -172,7 +180,7 @@ router.post('/', (req, res) => {
   const recurrence = RECURRENCES.includes(req.body.recurrence) ? req.body.recurrence : null;
   const recurrenceUntil = recurrence && req.body.recurrenceUntil ? String(req.body.recurrenceUntil).slice(0, 10) : null;
   const clash = roomConflict(room, startsAt, endsAt);
-  if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: { title: clash.title, startsAt: clash.startsAt, endsAt: clash.endsAt } });
+  if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: conflitVisible(clash, req.user.id) });
   const info = db.prepare('INSERT INTO events (owner_id, title, description, location, starts_at, ends_at, all_day, color, reminder_minutes, is_conference, room_id, recurrence, recurrence_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(req.user.id, title, description, location, startsAt, endsAt, allDay ? 1 : 0, color, reminder, isConference ? 1 : 0, room, recurrence, recurrenceUntil);
   setInvites(info.lastInsertRowid, invitees);
@@ -188,7 +196,7 @@ router.patch('/:id', (req, res) => {
     const start = req.body.startsAt || e.starts_at;
     const end = req.body.endsAt || e.ends_at;
     const clash = roomConflict(room, start, end, e.id);
-    if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: { title: clash.title, startsAt: clash.startsAt, endsAt: clash.endsAt } });
+    if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: conflitVisible(clash, req.user.id) });
   }
   const map = { title: 'title', description: 'description', location: 'location', startsAt: 'starts_at', endsAt: 'ends_at', color: 'color' };
   const sets = [], params = [];
@@ -223,7 +231,7 @@ router.post('/:id/exception', (req, res) => {
   // Conflit de salle pour une occurrence rééchelonnée (si on déplace l'occurrence avec salle)
   if (!req.body.cancelled && req.body.startsAt && req.body.endsAt && e.room_id) {
     const clash = roomConflict(e.room_id, req.body.startsAt, req.body.endsAt, e.id);
-    if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: { title: clash.title, startsAt: clash.startsAt, endsAt: clash.endsAt } });
+    if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: conflitVisible(clash, req.user.id) });
   }
   db.prepare(`INSERT INTO event_exceptions (event_id, occ_date, cancelled, title, description, location, starts_at, ends_at, color)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)

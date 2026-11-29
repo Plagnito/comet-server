@@ -32,10 +32,25 @@ const estCleEd25519 = (b64) => {
 const cacheDoc = new Map(); // domaine → { doc|null, raison, quand }
 export const oublierCaches = () => { cacheDoc.clear(); debit.clear(); };
 
+const relecturesForcees = new Map(); // domaine → horodatages des relectures forcées (dernière minute)
+function relectureForceeAdmise(domaine) {
+  const maintenant = Date.now();
+  const recentes = (relecturesForcees.get(domaine) || []).filter((t) => maintenant - t < 60_000);
+  if (recentes.length >= LIMITES.rechargementsParMinute) { relecturesForcees.set(domaine, recentes); return false; }
+  recentes.push(maintenant);
+  relecturesForcees.set(domaine, recentes);
+  // Borne la mémoire : un domaine inactif depuis une minute n'a plus rien à retenir.
+  if (relecturesForcees.size > 10_000) for (const [d, ts] of relecturesForcees) if (!ts.some((t) => maintenant - t < 60_000)) relecturesForcees.delete(d);
+  return true;
+}
+
 export async function decouvrir(domaine, { forcer = false } = {}) {
   domaine = String(domaine || '').toLowerCase();
   if (!DOMAINE_VALIDE.test(domaine)) throw new ErreurFederation('Domaine invalide.', 'domaine');
   const c = cacheDoc.get(domaine);
+  // Relecture forcée sous quota (cf. LIMITES.rechargementsParMinute) : au-delà, la
+  // lecture en cache vaut pour cette fois.
+  if (c && forcer && !relectureForceeAdmise(domaine)) forcer = false;
   if (c && !forcer) {
     const vie = c.doc ? LIMITES.cacheDecouverte : LIMITES.cacheAbsent;
     if (Date.now() - c.quand < vie) {
@@ -54,8 +69,8 @@ export async function decouvrir(domaine, { forcer = false } = {}) {
   }
   const doc = rep.statut === 200 ? lireJson(rep) : null;
   if (!doc || doc.comet !== 1) {
-    cacheDoc.set(domaine, { doc: null, raison: `Aucun serveur Comet à ${domaine}.`, quand: Date.now() });
-    throw new ErreurFederation(`Aucun serveur Comet à ${domaine}.`, 'absent', 404);
+    cacheDoc.set(domaine, { doc: null, raison: `Aucun serveur Crymios à ${domaine}.`, quand: Date.now() });
+    throw new ErreurFederation(`Aucun serveur Crymios à ${domaine}.`, 'absent', 404);
   }
   // Le document doit parler de CE domaine, avec une clé Ed25519, et livrer sur le MÊME
   // hôte que celui qu'on vient d'interroger : sinon un document publié ailleurs (ou par

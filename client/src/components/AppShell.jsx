@@ -6,6 +6,7 @@ import { initP2P, onSignal } from '../p2p.js';
 import { hasPIN } from '../lock.js';
 import { sendMail, flushOutbox, outboxSize, onOutboxChange } from '../outbox.js';
 import Icon from './Icon.jsx';
+import Marque from './Marque.jsx';
 import Compose from './Compose.jsx';
 import Settings from './Settings.jsx';
 import CommandPalette from './CommandPalette.jsx';
@@ -20,19 +21,38 @@ import Tasks from '../modules/Tasks.jsx';
 import Board from '../modules/Board.jsx';
 import Pipelines from '../modules/Pipelines.jsx';
 import Notes from '../modules/Notes.jsx';
+import Directory from '../modules/Directory.jsx';
 import Vault from '../modules/Vault.jsx';
 import Assistant from '../modules/Assistant.jsx';
 import Admin from '../modules/Admin.jsx';
+import { demarrerCanalBox, arreterCanalBox } from '../boxcanal-app.js';
+import { useFond } from '../fonds.js';
+import Dashboard from '../modules/Dashboard.jsx';
+import Reports from '../modules/Reports.jsx';
+import OKR from '../modules/OKR.jsx';
+import Projects from '../modules/Projects.jsx';
+import TimeTracking from '../modules/TimeTracking.jsx';
 import { MODULES, MODULE_GROUPS, GESTION_GROUPS, PRESENCE, Avatar } from './shell-meta.jsx';
+import { releverRegulierement } from '../invite-app.js';
 
 // Réexport pour compatibilité : d'anciens imports pointent encore vers AppShell.
 export { MODULES, PRESENCE, Avatar, initials } from './shell-meta.jsx';
 
 export default function AppShell() {
-  const { user, logout, refreshUser } = useAuth();
+  const { user, logout, refreshUser, signIdentity } = useAuth();
+  // Arrière-plan (Paramètres → Apparence) : le même que sur l'écran de connexion du démarrage.
+  useFond();
+  // Box maison : le canal chiffré s'ouvre dès que l'identité du compte est déverrouillée
+  // (il en a besoin pour prouver à la box qui parle).
+  useEffect(() => {
+    if (user?.id && signIdentity) demarrerCanalBox({ user, identite: signIdentity });
+    return () => arreterCanalBox();
+  }, [user?.id, signIdentity]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Box maison, étape 4 : un appareil qui reçoit chez un proche relève ses boîtes chaque minute.
+  useEffect(() => (user?.email ? releverRegulierement(user.email, { clePublique: user.publicKey }) : undefined), [user?.email, user?.publicKey]);
   async function setPresence(p) { await api.patch('/auth/profile', { presence: p }); await refreshUser(); }
   const [module, setModule] = useState('mail');
-  const [mode, setMode] = useState('normal'); // le mode Gestion suppose une organisation
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem('comet.mode') === 'gestion' ? 'gestion' : 'normal'; } catch { return 'normal'; } });
   const [query, setQuery] = useState('');
 
   function switchMode(next) {
@@ -45,6 +65,13 @@ export default function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [compose, setCompose] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Ouvrir les Paramètres sur une section précise depuis un module (ex. le bandeau de
+  // conservation du courrier) : événement plutôt que prop descendue à travers tout.
+  useEffect(() => {
+    const ouvrir = (e) => setSettingsOpen(e.detail?.section || true);
+    window.addEventListener('comet:ouvrir-reglages', ouvrir);
+    return () => window.removeEventListener('comet:ouvrir-reglages', ouvrir);
+  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [onlineIds, setOnlineIds] = useState(() => new Set());
   const [chatPing, setChatPing] = useState(null);
@@ -61,6 +88,23 @@ export default function AppShell() {
   const [openChannelId, setOpenChannelId] = useState(null); // DM/canal à ouvrir dans Équipe
   const openChannel = (cid) => { setOpenChannelId(cid); setModule('chat'); };
   const [outboxCount, setOutboxCount] = useState(() => outboxSize());
+  const [boxInjoignable, setBoxInjoignable] = useState(false);
+  useEffect(() => {
+    const surBox = (e) => setBoxInjoignable(e.detail === 'injoignable');
+    window.addEventListener('comet:box', surBox);
+    return () => window.removeEventListener('comet:box', surBox);
+  }, []);
+  // Tant que la box est annoncée hors ligne, on guette son retour : la pastille ne doit pas
+  // rester affichée jusqu'à la prochaine lecture du courrier, et la boîte doit se recompléter.
+  useEffect(() => {
+    if (!boxInjoignable) return undefined;
+    const t = setInterval(() => {
+      api.get('/box').then((r) => {
+        if (r.box?.connectee || !r.box) { setBoxInjoignable(false); loadCounts(); setReloadKey((k) => k + 1); }
+      }).catch(() => {});
+    }, 15_000);
+    return () => clearInterval(t);
+  }, [boxInjoignable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // File d'attente d'envoi : réessai toutes les minutes + au retour en ligne.
   useEffect(() => {
@@ -180,7 +224,7 @@ export default function AppShell() {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
       const body = kind === 'ext' ? 'Un message est arrivé dans une boîte externe.' : 'Vous avez reçu un courrier chiffré.';
-      const n = new Notification('Comet — nouveau message', { body, icon: '/icon-192.png', tag: 'comet-mail' });
+      const n = new Notification('Crymios — nouveau message', { body, icon: '/icon-192.png', tag: 'comet-mail' });
       n.onclick = () => { window.focus(); n.close(); };
     } catch {}
   }
@@ -218,7 +262,7 @@ export default function AppShell() {
       const k = e.key;
       if (gPending) {
         gPending = false; clearTimeout(gTimer);
-        const map = { m: 'mail', e: 'chat', v: 'conf', a: 'calendar', t: 'tasks', b: 'board', p: 'pipelines', n: 'notes', c: 'contacts' };
+        const map = { m: 'mail', e: 'chat', v: 'conf', a: 'calendar', t: 'tasks', b: 'board', p: 'pipelines', n: 'notes', c: 'contacts', d: 'directory' };
         if (map[k]) { e.preventDefault(); go(map[k]); }
         return;
       }
@@ -239,6 +283,9 @@ export default function AppShell() {
     if (!token) return;
     const rt = connectRealtime(token, {
       'mail:new': () => { loadCounts(); setReloadKey((k) => k + 1); maybeNotify(); },
+      // Rangement automatique (règle rejouée, conservation d'une catégorie) : on rafraîchit
+      // sans notifier — rien de nouveau n'est arrivé, des messages ont seulement bougé.
+      'mail:moved': () => { loadCounts(); setReloadKey((k) => k + 1); },
       'presence:init': (m) => setOnlineIds(new Set(m.online)),
       'presence': (m) => setOnlineIds((prev) => { const n = new Set(prev); if (m.online) n.add(m.userId); else n.delete(m.userId); return n; }),
       'rtc:signal': (m) => onSignal(m.from, m.data),
@@ -252,9 +299,9 @@ export default function AppShell() {
       'mail:sent': (m) => {
         setReloadKey((k) => k + 1);
         if (m && m.ok === false) {
-          const body = "Un e-mail externe n'a pas pu être envoyé : " + (m.error || 'erreur SMTP') + '. Plusieurs tentatives ont échoué.';
+          const body = "Un e-mail externe n'a pas pu être envoyé : " + (m.error || 'erreur SMTP') + (m.definitif ? '' : '. Plusieurs tentatives ont échoué.');
           if ('Notification' in window && Notification.permission === 'granted') {
-            try { new Notification('Comet — envoi échoué', { body, icon: '/icon-192.png', tag: 'comet-send-fail' }); } catch {}
+            try { new Notification('Crymios — envoi échoué', { body, icon: '/icon-192.png', tag: 'comet-send-fail' }); } catch {}
           } else { try { window.alert(body); } catch {} }
         }
       },
@@ -283,8 +330,8 @@ export default function AppShell() {
     <div className="app">
       <nav className={`rail ${railOpen ? 'open' : ''}`}>
         <div className="rail-top">
-          <div className="rail-logo"><Icon name="comet" filled size={20} /></div>
-          {railOpen && <span className="rail-title">Comet</span>}
+          <div className="rail-logo"><Marque size={38} titre="Crymios" /></div>
+          {railOpen && <span className="rail-title">Crymios</span>}
           <button className="rail-toggle" title={railOpen ? 'Réduire le menu' : 'Déployer le menu'} aria-label={railOpen ? 'Réduire le menu' : 'Déployer le menu'} onClick={toggleRail}>
             <Icon name={railOpen ? 'chevronLeft' : 'chevronRight'} size={18} />
           </button>
@@ -355,6 +402,10 @@ export default function AppShell() {
             </div>
           )}
           <div className="topbar-spacer" />
+          <div className="mode-switch" role="tablist" title="Basculer entre le mode habituel et le mode gestion">
+            <button className={`ms-opt ${mode === 'normal' ? 'active' : ''}`} onClick={() => switchMode('normal')}>Habituel</button>
+            <button className={`ms-opt ${mode === 'gestion' ? 'active' : ''}`} onClick={() => switchMode('gestion')}>Gestion</button>
+          </div>
           <div className="topbar-spacer" />
           <div className="usermenu">
             <button className="who compact" onClick={() => setMenuOpen((v) => !v)}>
@@ -402,6 +453,7 @@ export default function AppShell() {
           {module === 'conf' && <Conference {...moduleProps} />}
           {module === 'calendar' && <Calendar {...moduleProps} />}
           {module === 'contacts' && <Contacts {...moduleProps} />}
+          {module === 'directory' && <Directory {...moduleProps} />}
           {module === 'tasks' && <Tasks {...moduleProps} />}
           {module === 'board' && <Board {...moduleProps} />}
           {module === 'pipelines' && <Pipelines {...moduleProps} />}
@@ -409,14 +461,24 @@ export default function AppShell() {
           {module === 'assistant' && <Assistant {...moduleProps} />}
           {module === 'vault' && <Vault {...moduleProps} />}
           {module === 'admin' && user.isAdmin && <Admin {...moduleProps} />}
+          {module === 'dashboard' && <Dashboard {...moduleProps} />}
+          {module === 'reports' && <Reports {...moduleProps} />}
+          {module === 'okr' && <OKR {...moduleProps} />}
+          {module === 'projects' && <Projects {...moduleProps} />}
+          {module === 'time' && <TimeTracking {...moduleProps} />}
         </main>
       </div>
 
       {compose && <Compose init={compose} onClose={() => setCompose(null)} onSent={onSent} onDeferredSend={deferSend} />}
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} onAccountsChanged={() => setReloadKey((k) => k + 1)} />}
+      {settingsOpen && <Settings section={typeof settingsOpen === 'string' ? settingsOpen : null} onClose={() => setSettingsOpen(false)} onAccountsChanged={() => setReloadKey((k) => k + 1)} />}
       {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} onNavigate={navigate} onCompose={(init) => { setPaletteOpen(false); openCompose(init); }} />}
       {shortcutsOpen && <ShortcutsHelp onClose={() => setShortcutsOpen(false)} />}
       {pendingSend && <UndoToast key={pendingSend.payload.iv} seconds={6} onUndo={undoSend} onDone={flushPending} />}
+      {boxInjoignable && (
+        <button className="outbox-pill box-pill" title="Votre box maison ne répond pas : seul le courrier que le serveur garde encore est affiché." onClick={() => setSettingsOpen('confidentialite')}>
+          <Icon name="alert" size={14} /> Box maison hors ligne : boîte incomplète
+        </button>
+      )}
       {outboxCount > 0 && (
         <button className="outbox-pill" title="Réessayer l'envoi maintenant" onClick={() => flushOutbox().then(setOutboxCount)}>
           <Icon name="clock" size={14} /> {outboxCount} message{outboxCount > 1 ? 's' : ''} en file d'attente

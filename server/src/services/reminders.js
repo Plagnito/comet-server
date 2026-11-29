@@ -40,7 +40,7 @@ export function runReminderTick() {
             `Quand : ${fmtWhen(e.starts_at, e.all_day)}\n` +
             (e.location ? `Où : ${e.location}\n` : '') +
             (e.description ? `\n${e.description}\n` : '') +
-            `\n— Rappel automatique Comet`,
+            `\n— Rappel automatique Crymios`,
           copyToSender: false,
         });
         sent++;

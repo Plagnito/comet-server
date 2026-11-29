@@ -9,6 +9,7 @@ export const MODULES = [
   { key: 'conf', icon: 'video', label: 'Conférence' },
   { key: 'calendar', icon: 'calendar', label: 'Calendrier' },
   { key: 'contacts', icon: 'users', label: 'Contacts' },
+  { key: 'directory', icon: 'building', label: 'Annuaire' },
   { key: 'tasks', icon: 'tasks', label: 'Tâches' },
   { key: 'board', icon: 'board', label: 'Tableau' },
   { key: 'pipelines', icon: 'flow', label: 'Pipelines' },
@@ -17,6 +18,11 @@ export const MODULES = [
   { key: 'vault', icon: 'lock', label: 'Coffre-fort' },
   { key: 'admin', icon: 'sliders', label: 'Administration', adminOnly: true },
   // Modules du mode Gestion
+  { key: 'dashboard', icon: 'board', label: 'Tableau de bord' },
+  { key: 'reports', icon: 'badge', label: 'Rapports' },
+  { key: 'okr', icon: 'check', label: 'Objectifs' },
+  { key: 'projects', icon: 'building', label: 'Projets' },
+  { key: 'time', icon: 'clock', label: 'Temps' },
 ];
 
 // Rail du mode « Gestion » (plateforme de pilotage) — séparé du mode habituel.
@@ -31,7 +37,7 @@ export const GESTION_GROUPS = [
 export const MODULE_GROUPS = [
   { id: 'comm', label: 'Communication', keys: ['mail', 'chat', 'conf'] },
   { id: 'org', label: 'Organisation', keys: ['calendar', 'tasks', 'board', 'pipelines', 'notes'] },
-  { id: 'people', label: 'Personnes', keys: ['contacts'] },
+  { id: 'people', label: 'Personnes', keys: ['contacts', 'directory'] },
   { id: 'tools', label: 'Outils', keys: ['assistant', 'vault'] },
   { id: 'admin', label: 'Administration', keys: ['admin'] },
 ];

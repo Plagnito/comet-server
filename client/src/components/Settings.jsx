@@ -6,6 +6,14 @@ import { keyFingerprint, generateBoxIdentity, wrapKeyFor, normalizeEmail } from 
 import { hasPIN, setPIN, removePIN, getTimeoutMin, setTimeoutMin } from '../lock.js';
 import { expediteursDeConfiance, imagesAutoActif, retirerConfiance, setImagesAuto } from './MailHtmlView.jsx';
 import Icon from './Icon.jsx';
+import ConservationCourrier from './ConservationCourrier.jsx';
+import ArchiveUsb from './ArchiveUsb.jsx';
+import RemiseDirecte from './RemiseDirecte.jsx';
+import Apparence from './Apparence.jsx';
+import BoxMaison from './BoxMaison.jsx';
+import { retentionText } from '../categories.js';
+import { passkeysPossibles, creerPasskey, preuvePasskey, messagePasskey } from '../passkey.js';
+import { copierCodesSecours, telechargerCodesSecours } from '../codes-secours.js';
 
 // Découpe une clé en groupes de 4 (lisibilité). NB : ne PAS nommer « groups » —
 // l'état des listes de diffusion `groups` masquerait ce helper dans le composant.
@@ -15,8 +23,10 @@ const groupDigits = (s) => (String(s || '').match(/.{1,4}/g) || []).join(' ');
 const SETTINGS_SECTIONS = [
   { id: 'securite', label: 'Sécurité', icon: 'shield' },
   { id: 'courrier', label: 'Courrier', icon: 'mail' },
+  { id: 'tri', label: 'Tri et catégories', icon: 'flag' },
   { id: 'confidentialite', label: 'Confidentialité', icon: 'lock' },
   { id: 'bureau', label: 'Application de bureau', icon: 'comet', desktop: true },
+  { id: 'apparence', label: 'Apparence', icon: 'sun' },
   { id: 'avance', label: 'Avancé', icon: 'sliders' },
 ];
 
@@ -27,8 +37,45 @@ function deviceLabel(ua = '') {
 }
 const fmtWhen = (s) => (s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
-export default function Settings({ onClose, onAccountsChanged }) {
-  const { user, refreshUser, myPublicKey, resetPassword, acceptSession } = useAuth();
+// Champs d'une catégorie (création et modification) : nom, couleur, conservation.
+function CatFields({ f, set, cats, selfFolder = null, colors }) {
+  const targets = cats.filter((c) => c.folder !== selfFolder);
+  const sansDuree = f.retentionDays === '';
+  return (
+    <>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Nom : Newsletters, Factures, Réseaux sociaux…" maxLength={40} value={f.name} onChange={(e) => set({ ...f, name: e.target.value })} />
+        <div className="cat-colors" role="radiogroup" aria-label="Couleur">
+          {colors.map((col) => (
+            <button key={col} type="button" role="radio" aria-checked={f.color === col} aria-label={col} className={`cat-swatch ${f.color === col ? 'on' : ''}`} style={{ background: col }} onClick={() => set({ ...f, color: col })} />
+          ))}
+        </div>
+      </div>
+      <div className="setting-desc" style={{ margin: '8px 0 0', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Après
+          <input className="input" type="number" min="1" max="3650" placeholder="—" style={{ width: 72, padding: '5px 8px' }} value={f.retentionDays} onChange={(e) => set({ ...f, retentionDays: e.target.value.replace(/[^0-9]/g, '') })} />
+          jours
+        </label>
+        <select value={f.retentionAction} disabled={sansDuree} onChange={(e) => set({ ...f, retentionAction: e.target.value })}>
+          <option value="trash">supprimer (corbeille)</option>
+          <option value="move">déplacer vers…</option>
+        </select>
+        {f.retentionAction === 'move' && (
+          <select value={f.retentionTarget} disabled={sansDuree} onChange={(e) => set({ ...f, retentionTarget: e.target.value })}>
+            <option value="archive">Archives</option>
+            <option value="inbox">Boîte de réception</option>
+            {targets.length > 0 && <optgroup label="Catégories">{targets.map((c) => <option key={c.id} value={c.folder}>{c.name}</option>)}</optgroup>}
+          </select>
+        )}
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}><input type="checkbox" checked={f.keepStarred} onChange={(e) => set({ ...f, keepStarred: e.target.checked })} /> Garder les messages étoilés</label>
+      </div>
+      {sansDuree && <div className="setting-desc" style={{ margin: '4px 0 0' }}>Sans durée, les messages sont conservés indéfiniment.</div>}
+    </>
+  );
+}
+
+export default function Settings({ onClose, onAccountsChanged, section = null }) {
+  const { user, refreshUser, myPublicKey, resetPassword, acceptSession, preuveMotDePasse } = useAuth();
   const [pin1, setPin1] = useState('');
   const [pin2, setPin2] = useState('');
   const [pinSet, setPinSet] = useState(hasPIN());
@@ -42,7 +89,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
   const [fp, setFp] = useState('');
 
   useEffect(() => { keyFingerprint(myPublicKey).then(setFp); }, [myPublicKey]);
-  const [fedEtat, setFedEtat] = useState(null); // fédération entre serveurs Comet
+  const [fedEtat, setFedEtat] = useState(null); // fédération entre serveurs Crymios
   useEffect(() => { api.get('/federation/etat').then(setFedEtat).catch(() => {}); }, []);
 
   async function enablePIN() {
@@ -66,6 +113,13 @@ export default function Settings({ onClose, onAccountsChanged }) {
   const [recovery, setRecovery] = useState([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Passkeys (second facteur, à côté du code) : la liste, la preuve par passkey déjà faite
+  // pour l'étape en cours, le nom de la nouvelle et celle qu'on supprime.
+  const [passkeys, setPasskeys] = useState([]);
+  const [preuvePk, setPreuvePk] = useState(null);
+  const [nomPk, setNomPk] = useState('');
+  const [ciblePk, setCiblePk] = useState(null);
+  const passkeyIci = passkeys.some((p) => p.ici) && passkeysPossibles();
   // Bibliothèque incluse dans le build : aucun script tiers sur cet écran secret.
   const qrRef = useRef(null);
   useEffect(() => {
@@ -93,7 +147,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
   const [listed, setListed] = useState(user.listed !== false);
   const isDesktop = !!(typeof window !== 'undefined' && window.cometDesktop && window.cometDesktop.isDesktop);
   const [autoStart, setAutoStart] = useState(false);
-  const [sec, setSec] = useState('securite');
+  const [sec, setSec] = useState(section || 'securite');
   const [dlDir, setDlDir] = useState('');
   const [torrent, setTorrent] = useState({ enabled: false, retentionDays: 7, maxDownloads: 0 });
   const [tpls, setTpls] = useState([]);
@@ -190,7 +244,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
   async function toggleAi(v) { try { setAi(await api.post('/assistant/status', { enabled: v })); } catch (err) { window.alert(err.message); } }
   async function addAccount(e) {
     e.preventDefault(); setAcctErr(''); setAcctBusy(true);
-    try { const r = await api.post('/accounts', acctForm); setMailAccounts((a) => [...a, r.account]); onAccountsChanged?.(); setAcctForm({ provider: 'gmail', email: '', password: '', label: '', ...MAIL_PRESETS.gmail }); }
+    try { const r = await api.post('/accounts', acctForm); setMailAccounts((a) => [...a.filter((x) => x.id !== r.account.id), r.account]); onAccountsChanged?.(); setAcctForm({ provider: 'gmail', email: '', password: '', label: '', ...MAIL_PRESETS.gmail }); }
     catch (err) { setAcctErr(err.message); }
     setAcctBusy(false);
   }
@@ -222,14 +276,70 @@ export default function Settings({ onClose, onAccountsChanged }) {
   }
   async function delBox(b) { if (!window.confirm(`Supprimer définitivement la boîte ${b.address} et tout son contenu ?`)) return; try { await api.del(`/shared/${b.id}`); setBoxes((l) => l.filter((x) => x.id !== b.id)); } catch (err) { window.alert(err.message); } }
 
-  // ── Règles de courrier (filtres par expéditeur) ──
+  // ── Tri : catégories (dossiers personnels + conservation) et règles ──
+  const CAT_COLORS = ['#5b6cff', '#16a34a', '#d97706', '#dc2626', '#0891b2', '#9333ea', '#64748b'];
+  const emptyCat = { name: '', color: CAT_COLORS[0], retentionDays: '', retentionAction: 'trash', retentionTarget: 'archive', keepStarred: true };
+  const [cats, setCats] = useState([]);
+  const [catForm, setCatForm] = useState(emptyCat);
+  const [catEdit, setCatEdit] = useState(null); // { id, ...formulaire } de la catégorie en cours d'édition
+  const [catErr, setCatErr] = useState('');
+  const loadCats = () => api.get('/categories').then((r) => setCats(r.categories)).catch(() => {});
+  useEffect(() => { loadCats(); }, []);
+  // Le formulaire porte une durée vide = « conserver indéfiniment ».
+  const catPayload = (f) => ({
+    name: f.name, color: f.color, keepStarred: f.keepStarred,
+    retentionDays: f.retentionDays === '' ? null : Number(f.retentionDays),
+    retentionAction: f.retentionDays === '' ? null : f.retentionAction,
+    retentionTarget: f.retentionAction === 'move' ? f.retentionTarget : null,
+  });
+  async function addCat(e) {
+    e.preventDefault(); setCatErr('');
+    if (!catForm.name.trim()) return;
+    try { await api.post('/categories', catPayload(catForm)); setCatForm(emptyCat); await loadCats(); onAccountsChanged?.(); }
+    catch (err) { setCatErr(err.message); }
+  }
+  function startEditCat(c) {
+    setCatErr('');
+    setCatEdit({ id: c.id, name: c.name, color: c.color, keepStarred: c.keepStarred,
+      retentionDays: c.retentionDays ? String(c.retentionDays) : '', retentionAction: c.retentionAction || 'trash',
+      retentionTarget: c.retentionTarget || 'archive' });
+  }
+  async function saveCat(e) {
+    e.preventDefault(); setCatErr('');
+    try { await api.patch(`/categories/${catEdit.id}`, catPayload(catEdit)); setCatEdit(null); await loadCats(); onAccountsChanged?.(); }
+    catch (err) { setCatErr(err.message); }
+  }
+  async function delCat(c) {
+    const n = c.total ? ` Ses ${c.total} message(s) retourneront dans la boîte de réception.` : '';
+    if (!window.confirm(`Supprimer la catégorie « ${c.name} » ?${n}`)) return;
+    await api.del(`/categories/${c.id}`);
+    await loadCats(); api.get('/rules').then((r) => setRules(r.rules)).catch(() => {}); onAccountsChanged?.();
+  }
+
   const [rules, setRules] = useState([]);
-  const [ruleForm, setRuleForm] = useState({ matchFrom: '', actionFolder: '', actionStar: false, actionRead: false });
+  const emptyRule = { matchFrom: '', matchSubject: '', actionFolder: '', actionStar: false, actionRead: false };
+  const [ruleForm, setRuleForm] = useState(emptyRule);
+  const [ruleMsg, setRuleMsg] = useState('');
   useEffect(() => { api.get('/rules').then((r) => setRules(r.rules)).catch(() => {}); }, []);
-  async function addRule(e) { e.preventDefault(); if (!ruleForm.matchFrom.trim()) return; const r = await api.post('/rules', ruleForm); setRules((l) => [...l, r.rule]); setRuleForm({ matchFrom: '', actionFolder: '', actionStar: false, actionRead: false }); }
+  async function addRule(e) {
+    e.preventDefault(); setRuleMsg('');
+    if (!ruleForm.matchFrom.trim() && !ruleForm.matchSubject.trim()) return;
+    try { const r = await api.post('/rules', ruleForm); setRules((l) => [...l, r.rule]); setRuleForm(emptyRule); }
+    catch (err) { setRuleMsg(err.message); }
+  }
   async function delRule(rl) { await api.del(`/rules/${rl.id}`); setRules((l) => l.filter((x) => x.id !== rl.id)); }
   async function toggleRule(rl) { const r = await api.patch(`/rules/${rl.id}`, { enabled: !rl.enabled }); setRules((l) => l.map((x) => (x.id === rl.id ? r.rule : x))); }
-  const ruleActions = (rl) => [rl.actionFolder === 'archive' && 'Archiver', rl.actionFolder === 'trash' && 'Corbeille', rl.actionStar && 'Étoiler', rl.actionRead && 'Marquer lu'].filter(Boolean).join(' · ') || 'Aucune action';
+  async function applyRule(rl) {
+    const r = await api.post(`/rules/${rl.id}/apply`);
+    setRuleMsg(r.moved ? `${r.moved} message(s) de la boîte de réception rangé(s).` : 'Aucun message de la boîte de réception ne correspond.');
+    await loadCats(); onAccountsChanged?.();
+  }
+  const folderName = (f) => (f === 'archive' ? 'Archives' : f === 'trash' ? 'Corbeille' : f === 'inbox' ? 'Boîte de réception' : cats.find((c) => c.folder === f)?.name || 'catégorie supprimée');
+  const ruleWhen = (rl) => [
+    rl.matchFrom && <span key="f">De <span className="alias-email">{rl.matchFrom}</span></span>,
+    rl.matchSubject && <span key="s">Objet contient <span className="alias-email">{rl.matchSubject}</span></span>,
+  ].filter(Boolean).reduce((acc, x, i) => (i ? [...acc, ' et ', x] : [x]), []);
+  const ruleActions = (rl) => [rl.actionFolder && (rl.actionFolder === 'trash' ? 'Corbeille' : rl.actionFolder === 'archive' ? 'Archiver' : `Classer dans « ${folderName(rl.actionFolder)} »`), rl.actionStar && 'Étoiler', rl.actionRead && 'Marquer lu'].filter(Boolean).join(' · ') || 'Aucune action';
   async function downloadExtension() {
     const res = await fetch('/api/extension/download', { headers: { Authorization: `Bearer ${getToken()}` } });
     const blob = await res.blob();
@@ -246,11 +356,13 @@ export default function Settings({ onClose, onAccountsChanged }) {
   }
 
   const loadSessions = () => api.get('/auth/sessions').then((r) => setSessions(r.sessions)).catch(() => {});
+  const loadPasskeys = () => api.get('/auth/passkeys').then((r) => setPasskeys(r.passkeys || [])).catch(() => {});
   useEffect(() => {
     api.get('/aliases').then((r) => setAliases(r.aliases)).catch(() => {});
     api.get('/templates').then((r) => setTpls(r.templates)).catch(() => {});
     api.get('/groups').then((r) => setGroups(r.groups)).catch(() => {});
     loadSessions();
+    loadPasskeys();
   }, []);
 
   async function revokeSession(s) { await api.del(`/auth/sessions/${s.id}`); loadSessions(); }
@@ -274,11 +386,12 @@ export default function Settings({ onClose, onAccountsChanged }) {
   async function startSetup() {
     setError(''); setBusy(true);
     try {
-      const r = await api.post('/auth/2fa/setup', { currentPassword: password, currentCode });
+      // Compte protégé : la preuve est la clé d'authentification, jamais le mot de passe.
+      const r = await api.post('/auth/2fa/setup', { currentPassword: await preuveMotDePasse(password), currentCode, currentPasskey: preuvePk || undefined });
       acceptSession(r); setSetupToken(r.setupToken); setSecret(r.secret); setOtpauth(r.otpauth);
-      setPassword(''); setCurrentCode(''); setStep('setup');
+      setPassword(''); setCurrentCode(''); setPreuvePk(null); setStep('setup');
     }
-    catch (e) { setError(e.message); }
+    catch (e) { setPreuvePk(null); setError(e.message); }
     setBusy(false);
   }
   async function confirmEnable() {
@@ -292,7 +405,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
   }
   async function disable() {
     setError(''); setBusy(true);
-    try { const r = await api.post('/auth/2fa/disable', { currentCode: code, currentPassword: password }); acceptSession(r); cancelSecurity(); }
+    try { const r = await api.post('/auth/2fa/disable', { currentCode: code, currentPassword: await preuveMotDePasse(password) }); acceptSession(r); cancelSecurity(); }
     catch (e) { setError(e.message); }
     setBusy(false);
   }
@@ -300,6 +413,37 @@ export default function Settings({ onClose, onAccountsChanged }) {
     setStep('idle'); setError(''); setCode(''); setPassword(''); setCurrentCode('');
     setSetupToken(''); setSecret(''); setOtpauth(''); setRecovery([]);
     setNewPassword(''); setNewPasswordAgain(''); setResetConfirmed(false);
+    setPreuvePk(null); setNomPk(''); setCiblePk(null);
+  }
+
+  // La passkey comme preuve du second facteur, à la place du code.
+  async function prouverParPasskey() {
+    setError('');
+    try { setPreuvePk(await preuvePasskey()); setCurrentCode(''); }
+    catch (e) { setError(e?.status ? e.message : messagePasskey(e)); }
+  }
+  async function ajouterPasskey() {
+    setError(''); setBusy(true);
+    try {
+      const preuve = await preuveMotDePasse(password);
+      const { options } = await api.post('/auth/passkeys/options-ajout');
+      const reponse = await creerPasskey(options);
+      const r = await api.post('/auth/passkeys', { reponse, nom: nomPk.trim() || undefined, currentPassword: preuve, currentCode, currentPasskey: preuvePk || undefined });
+      acceptSession(r); cancelSecurity(); loadPasskeys();
+    } catch (e) {
+      // Une preuve par passkey ne sert qu'une fois : après un échec, il faut la refaire.
+      setPreuvePk(null);
+      setError(e?.status ? e.message : messagePasskey(e));
+    }
+    setBusy(false);
+  }
+  async function supprimerPasskey() {
+    setError(''); setBusy(true);
+    try {
+      const r = await api.post('/auth/passkeys/supprimer', { id: ciblePk?.id, currentPassword: await preuveMotDePasse(password), currentCode, currentPasskey: preuvePk || undefined });
+      acceptSession(r); cancelSecurity(); loadPasskeys();
+    } catch (e) { setPreuvePk(null); setError(e?.status ? e.message : messagePasskey(e)); }
+    setBusy(false);
   }
   async function replaceIdentity() {
     setError(''); setBusy(true);
@@ -325,19 +469,44 @@ export default function Settings({ onClose, onAccountsChanged }) {
   }
   function copy(text) { navigator.clipboard?.writeText(text); setCopied(text); setTimeout(() => setCopied(''), 1200); }
 
+  // Le second facteur d'une preuve : code (ou code de secours), ou passkey de cet appareil.
+  const facteur = preuvePk
+    ? <div className="setting-desc" style={{ marginTop: 10 }}>Passkey vérifiée. <button type="button" className="btn ghost" style={{ marginLeft: 6 }} onClick={() => setPreuvePk(null)}>Utiliser un code</button></div>
+    : (<>
+      <input className="input" value={currentCode} onChange={(e) => setCurrentCode(e.target.value)} placeholder="Code 2FA actuel ou code de récupération" style={{ marginTop: 10 }} />
+      {passkeyIci && <button type="button" className="btn ghost" style={{ marginTop: 8 }} disabled={busy} onClick={prouverParPasskey}>Utiliser une passkey à la place</button>}
+    </>);
+  const facteurPret = !!(preuvePk || currentCode);
+
   // Sous-flux 2FA (prend tout le modal)
   if (step !== 'idle') {
     return (
       <div className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
         <div className="modal" style={{ maxWidth: 520 }}>
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="shield" size={18} /> {step === 'reset' ? 'Remplacer l’identité de chiffrement' : 'Double authentification'}</h3>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="shield" size={18} /> {step === 'reset' ? 'Remplacer l’identité de chiffrement' : step === 'passkey-ajout' ? 'Ajouter une passkey' : step === 'passkey-suppr' ? 'Supprimer une passkey' : 'Double authentification'}</h3>
           {error && <div className="alert" style={{ marginTop: 14 }}>{error}</div>}
 
           {step === 'reauth' && (<>
             <p className="setting-desc">Confirmez votre identité avant de préparer l’authentificateur. Le facteur actuel reste actif jusqu’à validation du nouveau.</p>
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Mot de passe actuel" autoComplete="current-password" />
-            {enabled && <input className="input" value={currentCode} onChange={(e) => setCurrentCode(e.target.value)} placeholder="Code 2FA actuel ou code de récupération" style={{ marginTop: 10 }} />}
-            <div className="modal-foot"><button className="btn ghost" onClick={cancelSecurity}>Annuler</button><button className="btn" disabled={busy || !password || (enabled && !currentCode)} onClick={startSetup}>Continuer</button></div>
+            {enabled && facteur}
+            <div className="modal-foot"><button className="btn ghost" onClick={cancelSecurity}>Annuler</button><button className="btn" disabled={busy || !password || (enabled && !facteurPret)} onClick={startSetup}>Continuer</button></div>
+          </>)}
+
+          {step === 'passkey-ajout' && (<>
+            <p className="setting-desc">Une passkey remplace le code à 6 chiffres à la connexion : Windows Hello, l’empreinte ou le visage de votre téléphone, ou une clé de sécurité. Votre mot de passe reste nécessaire, car c’est lui qui déverrouille votre courrier.</p>
+            <p className="setting-desc">Le code de votre application d’authentification reste actif : l’app Android ne sait pas encore utiliser une passkey.</p>
+            <input className="input" value={nomPk} onChange={(e) => setNomPk(e.target.value.slice(0, 60))} placeholder="Nom de la passkey (facultatif, ex. PC du bureau)" />
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Mot de passe actuel" autoComplete="current-password" style={{ marginTop: 10 }} />
+            {facteur}
+            <div className="modal-foot"><button className="btn ghost" onClick={cancelSecurity}>Annuler</button><button className="btn" disabled={busy || !password || !facteurPret} onClick={ajouterPasskey}>{busy ? 'En attente de la passkey…' : 'Créer la passkey'}</button></div>
+          </>)}
+
+          {step === 'passkey-suppr' && ciblePk && (<>
+            <p className="setting-desc">La passkey « {ciblePk.nom} » ne servira plus à vous connecter. Confirmez avec votre mot de passe et votre second facteur.</p>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Mot de passe actuel" autoComplete="current-password" />
+            {facteur}
+            <div className="modal-foot"><button className="btn ghost" onClick={cancelSecurity}>Annuler</button><button className="btn" style={{ background: 'var(--danger)' }} disabled={busy || !password || !facteurPret} onClick={supprimerPasskey}>Supprimer</button></div>
           </>)}
 
           {step === 'reset' && (<>
@@ -368,10 +537,15 @@ export default function Settings({ onClose, onAccountsChanged }) {
           {step === 'recovery' && (<>
             <p className="setting-desc">2FA activée. <b>Conservez ces codes de récupération</b> (usage unique) :</p>
             <div className="recovery-grid">{recovery.map((c) => <code key={c}>{c}</code>)}</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn ghost" onClick={() => copierCodesSecours(recovery).then(() => { setCopied('codes-secours'); setTimeout(() => setCopied(''), 1500); }).catch(() => {})}>{copied === 'codes-secours' ? 'Copiés' : 'Copier'}</button>
+              <button className="btn ghost" onClick={() => telechargerCodesSecours(recovery, user.email)}>Télécharger (.txt)</button>
+            </div>
             <div className="modal-foot"><button className="btn" onClick={cancelSecurity}>J'ai noté mes codes</button></div>
           </>)}
 
           {step === 'disable' && (<>
+            {passkeys.length > 0 && <div className="alert" style={{ marginTop: 10 }}>Supprimez d’abord vos passkeys : elles s’ajoutent au code, elles ne le remplacent pas encore.</div>}
             <p className="setting-desc">Confirmez avec votre mot de passe actuel et un code 2FA (ou de récupération) :</p>
             <input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code à 6 chiffres" style={{ marginBottom: 10 }} inputMode="numeric" />
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Mot de passe" />
@@ -411,6 +585,26 @@ export default function Settings({ onClose, onAccountsChanged }) {
           {enabled
             ? <button className="btn ghost" style={{ marginLeft: 10 }} onClick={() => setStep('disable')}>Désactiver</button>
             : <button className="btn" style={{ marginLeft: 10 }} disabled={busy} onClick={() => setStep('reauth')}>Activer</button>}
+        </div>
+
+        {/* Passkeys */}
+        <div className="ss-section ss-securite" style={{ marginTop: 20 }}>
+          <div className="setting-title">Passkeys</div>
+          <div className="setting-desc">{enabled
+            ? 'À la connexion, une passkey remplace le code à 6 chiffres : Windows Hello, l’empreinte ou le visage de votre téléphone, une clé de sécurité. Le mot de passe reste demandé : c’est lui qui déverrouille votre courrier.'
+            : 'Activez d’abord la double authentification : une passkey s’ajoute au code, elle ne le remplace pas encore (l’app Android utilise encore le code).'}</div>
+          {passkeys.map((p) => (
+            <div key={p.id} className="setting-row" style={{ padding: '8px 0' }}>
+              <div>
+                <div className="setting-title" style={{ fontSize: 14 }}>{p.nom}{p.sauvegardee && <span className="badge" style={{ marginLeft: 8 }}>synchronisée</span>}</div>
+                <div className="setting-desc">Ajoutée le {new Date(`${p.creee}Z`).toLocaleDateString()}{p.derniereUtilisation ? ` · utilisée le ${new Date(`${p.derniereUtilisation}Z`).toLocaleDateString()}` : ' · jamais utilisée'}{!p.ici && ` · pour ${p.domaine} seulement`}</div>
+              </div>
+              <button className="btn ghost" style={{ marginLeft: 'auto' }} onClick={() => { cancelSecurity(); setCiblePk(p); setStep('passkey-suppr'); }}>Supprimer</button>
+            </div>
+          ))}
+          {enabled && (passkeysPossibles()
+            ? <button className="btn" style={{ marginTop: 8 }} onClick={() => { cancelSecurity(); setStep('passkey-ajout'); }}>Ajouter une passkey</button>
+            : <div className="setting-desc">Ce navigateur ne sait pas créer de passkey.</div>)}
         </div>
 
         {/* Verrou de l'application */}
@@ -456,10 +650,10 @@ export default function Settings({ onClose, onAccountsChanged }) {
         {/* Fédération : joignable depuis les autres serveurs Comet */}
         {fedEtat?.active && (
           <div className="ss-section ss-federation" style={{ marginTop: 20 }}>
-            <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="mail" size={16} /> Autres serveurs Comet</div>
+            <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="mail" size={16} /> Autres serveurs Crymios</div>
             {fedEtat.adresse
-              ? <div className="setting-desc">Depuis un autre serveur Comet, on vous écrit à <b>{fedEtat.adresse}</b> — chiffré de bout en bout, livré directement de serveur à serveur, sans intermédiaire.</div>
-              : <div className="setting-desc">Votre adresse n'est pas joignable depuis les autres serveurs Comet (seuls les comptes en @comet.mail ou @{fedEtat.domaine} le sont).</div>}
+              ? <div className="setting-desc">Depuis un autre serveur Crymios, on vous écrit à <b>{fedEtat.adresse}</b> — chiffré de bout en bout, livré directement de serveur à serveur, sans intermédiaire.</div>
+              : <div className="setting-desc">Votre adresse n'est pas joignable depuis les autres serveurs Crymios (seuls les comptes en @crymios.mail, @comet.mail ou @{fedEtat.domaine} le sont).</div>}
             <div className="setting-desc" style={{ marginTop: 8 }}>Empreinte de ce serveur ({fedEtat.domaine}) — celle que les autres serveurs mémorisent :</div>
             <div className="secret-box" style={{ fontSize: 14, letterSpacing: 1 }}>{fedEtat.empreinteServeur}</div>
           </div>
@@ -508,7 +702,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
         {isDesktop && window.cometDesktop.serveur && (
           <div className="ss-section ss-bureau" style={{ marginTop: 20 }}>
             <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="globe" size={16} /> Serveur</div>
-            <div className="setting-desc">Cette application est connectée à <b>{location.origin}</b>. Vous pouvez la relier à un autre serveur Comet ; vos réglages de bureau sont conservés.</div>
+            <div className="setting-desc">Cette application est connectée à <b>{location.origin}</b>. Vous pouvez la relier à un autre serveur Crymios ; vos réglages de bureau sont conservés.</div>
             <button className="btn ghost" style={{ marginTop: 10 }} onClick={() => window.cometDesktop.serveur.changer()}>Changer de serveur</button>
           </div>
         )}
@@ -517,9 +711,9 @@ export default function Settings({ onClose, onAccountsChanged }) {
         {isDesktop && (
           <div className="ss-section ss-bureau" style={{ marginTop: 20 }}>
             <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="comet" size={16} /> Démarrage</div>
-            <div className="setting-desc">Lancer Comet automatiquement à l'ouverture de session (utile pour rester joignable en visio/P2P).</div>
+            <div className="setting-desc">Lancer Crymios automatiquement à l'ouverture de session (utile pour rester joignable en visio/P2P).</div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '10px 0', fontSize: 13.5 }}>
-              <input type="checkbox" checked={autoStart} onChange={(e) => toggleAutoStart(e.target.checked)} /> Démarrer Comet au démarrage du PC
+              <input type="checkbox" checked={autoStart} onChange={(e) => toggleAutoStart(e.target.checked)} /> Démarrer Crymios au démarrage du PC
             </label>
           </div>
         )}
@@ -550,7 +744,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
         {isDesktop && (
           <div className="ss-section ss-bureau" style={{ marginTop: 20 }}>
             <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="flow" size={16} /> Transfert des gros fichiers (torrent)</div>
-            <div className="setting-desc">Les fichiers de <b>plus de 50 Mo</b> sont partagés en <b>pair-à-pair (torrent chiffré)</b> depuis ce poste — jamais sur le serveur. À l'envoi, vous réglez la durée de conservation et un nombre maximal de téléchargements. <b>Le destinataire doit aussi avoir le client Comet.</b></div>
+            <div className="setting-desc">Les fichiers de <b>plus de 50 Mo</b> sont partagés en <b>pair-à-pair (torrent chiffré)</b> depuis ce poste — jamais sur le serveur. À l'envoi, vous réglez la durée de conservation et un nombre maximal de téléchargements. <b>Le destinataire doit aussi avoir le client Crymios.</b></div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '10px 0', fontSize: 13.5 }}>
               <input type="checkbox" checked={torrent.enabled} onChange={(e) => saveTorrent({ enabled: e.target.checked })} /> Activer le transfert par torrent
             </label>
@@ -607,6 +801,18 @@ export default function Settings({ onClose, onAccountsChanged }) {
           )}
         </div>
 
+        {/* Confidentialité — Conservation du courrier chiffré */}
+        <ConservationCourrier />
+
+        {/* Confidentialité — Archive sur clé USB */}
+        <ArchiveUsb />
+
+        {/* Confidentialité — Remise directe (le serveur oublie ce que vos appareils ont gardé) */}
+        <RemiseDirecte />
+
+        {/* Confidentialité — Box maison */}
+        <BoxMaison />
+
         {/* Confidentialité — Annuaire */}
         <div className="ss-section ss-confidentialite" style={{ marginTop: 20 }}>
           <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="building" size={16} /> Annuaire d'entreprise</div>
@@ -638,30 +844,66 @@ export default function Settings({ onClose, onAccountsChanged }) {
           <button className="btn" style={{ marginTop: 8 }} onClick={addTpl}><Icon name="plus" size={16} /> Ajouter le modèle</button>
         </div>
 
-        {/* Règles de courrier */}
-        <div className="ss-section ss-courrier" style={{ marginTop: 20 }}>
-          <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="flag" size={16} /> Règles de courrier</div>
-          <div className="setting-desc">Tri automatique des messages entrants <b>selon l'expéditeur</b> — la seule donnée que le serveur voit (votre contenu reste chiffré de bout en bout).</div>
+        {/* Catégories de courrier */}
+        <div className="ss-section ss-tri">
+          <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="archive" size={16} /> Catégories</div>
+          <div className="setting-desc">Des dossiers à vous, remplis automatiquement par les règles de tri plus bas. Chaque catégorie peut faire le ménage toute seule : après un certain nombre de jours, ses messages partent à la corbeille ou dans un autre dossier. Le délai se compte à partir de l'arrivée du message dans la catégorie.</div>
+          <div className="card" style={{ marginTop: 10 }}>
+            {cats.length === 0 && <div className="empty" style={{ padding: 16 }}>Aucune catégorie.</div>}
+            {cats.map((c) => (catEdit?.id === c.id ? (
+              <form key={c.id} className="cat-edit" onSubmit={saveCat}>
+                <CatFields f={catEdit} set={setCatEdit} cats={cats} selfFolder={c.folder} colors={CAT_COLORS} />
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <button className="btn"><Icon name="check" size={15} /> Enregistrer</button>
+                  <button type="button" className="btn ghost" onClick={() => { setCatEdit(null); setCatErr(''); }}>Annuler</button>
+                </div>
+              </form>
+            ) : (
+              <div key={c.id} className="alias-row">
+                <span className="cat-dot" style={{ background: c.color }} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{c.name} <span className="setting-desc" style={{ margin: 0, fontWeight: 400 }}>· {c.total} message(s)</span></div>
+                  <div className="setting-desc" style={{ margin: 0 }}>{retentionText(c, cats) || 'Conservés indéfiniment.'}</div>
+                </div>
+                <button className="icon-btn" onClick={() => startEditCat(c)}><Icon name="pen" size={15} /> Modifier</button>
+                <button className="icon-btn" title="Supprimer" onClick={() => delCat(c)}><Icon name="trash" size={15} /></button>
+              </div>
+            )))}
+          </div>
+          <form onSubmit={addCat} className="cat-edit card" style={{ marginTop: 10 }}>
+            <CatFields f={catForm} set={setCatForm} cats={cats} colors={CAT_COLORS} />
+            <button className="btn" style={{ marginTop: 10 }}><Icon name="plus" size={16} /> Créer la catégorie</button>
+          </form>
+          {catErr && <div className="setting-desc" style={{ color: 'var(--danger)', marginTop: 8 }}>{catErr}</div>}
+        </div>
+
+        {/* Règles de tri */}
+        <div className="ss-section ss-tri" style={{ marginTop: 20 }}>
+          <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="flag" size={16} /> Règles de tri</div>
+          <div className="setting-desc">Chaque message qui arrive passe les règles dans l'ordre ; la première qui correspond s'applique. Le critère <b>expéditeur</b> marche sur tout le courrier. Le critère <b>objet</b> ne s'applique qu'au courrier que le serveur peut lire (messages venus de l'extérieur, messages système) : un message chiffré de bout en bout n'est jamais lu par le serveur, il ne sera donc jamais trié sur son objet.</div>
           <div className="card" style={{ marginTop: 10 }}>
             {rules.length === 0 && <div className="empty" style={{ padding: 16 }}>Aucune règle.</div>}
             {rules.map((rl) => (
               <div key={rl.id} className="alias-row" style={{ opacity: rl.enabled ? 1 : 0.5 }}>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>De <span className="alias-email">{rl.matchFrom}</span></div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{ruleWhen(rl)}</div>
                   <div className="setting-desc" style={{ margin: 0 }}>{ruleActions(rl)}</div>
                 </div>
+                <button className="icon-btn" title="Ranger aussi les messages déjà présents dans la boîte de réception" onClick={() => applyRule(rl)}>Appliquer maintenant</button>
                 <button className="icon-btn" onClick={() => toggleRule(rl)}>{rl.enabled ? 'Active' : 'Inactive'}</button>
                 <button className="icon-btn" title="Supprimer" onClick={() => delRule(rl)}><Icon name="trash" size={15} /></button>
               </div>
             ))}
           </div>
           <form onSubmit={addRule} style={{ marginTop: 10 }}>
-            <input className="input" placeholder="Expéditeur : marc@comet.mail ou @newsletter.com" value={ruleForm.matchFrom} onChange={(e) => setRuleForm({ ...ruleForm, matchFrom: e.target.value })} />
+            <input className="input" placeholder="Expéditeur : marc@crymios.mail ou @newsletter.com" value={ruleForm.matchFrom} onChange={(e) => setRuleForm({ ...ruleForm, matchFrom: e.target.value })} />
+            <input className="input" style={{ marginTop: 6 }} placeholder="et/ou un mot dans l'objet (courrier externe) : facture, promo…" value={ruleForm.matchSubject} onChange={(e) => setRuleForm({ ...ruleForm, matchSubject: e.target.value })} />
             <div className="setting-desc" style={{ margin: '8px 0', display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Déplacer
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Envoyer vers
                 <select value={ruleForm.actionFolder} onChange={(e) => setRuleForm({ ...ruleForm, actionFolder: e.target.value })}>
                   <option value="">Ne pas déplacer</option>
-                  <option value="archive">Archiver</option>
+                  {cats.length > 0 && <optgroup label="Catégories">{cats.map((c) => <option key={c.id} value={c.folder}>{c.name}</option>)}</optgroup>}
+                  <option value="archive">Archives</option>
                   <option value="trash">Corbeille</option>
                 </select>
               </label>
@@ -670,6 +912,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
             </div>
             <button className="btn"><Icon name="plus" size={16} /> Ajouter la règle</button>
           </form>
+          {ruleMsg && <div className="setting-desc" style={{ marginTop: 8 }}>{ruleMsg}</div>}
         </div>
 
         {/* Listes de diffusion */}
@@ -691,7 +934,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
             ))}
           </div>
           <input className="input" style={{ marginTop: 8 }} placeholder="Nom de la liste (ex. Équipe Marketing)" value={grpForm.name} onChange={(e) => setGrpForm({ ...grpForm, name: e.target.value })} />
-          <input className="input" style={{ marginTop: 6 }} placeholder="Membres : lea@comet.mail, marc@comet.mail…" value={grpForm.members} onChange={(e) => setGrpForm({ ...grpForm, members: e.target.value })} />
+          <input className="input" style={{ marginTop: 6 }} placeholder="Membres : lea@crymios.mail, marc@crymios.mail…" value={grpForm.members} onChange={(e) => setGrpForm({ ...grpForm, members: e.target.value })} />
           <button className="btn" style={{ marginTop: 8 }} onClick={addGroup}><Icon name="plus" size={16} /> Créer la liste</button>
         </div>
 
@@ -739,6 +982,9 @@ export default function Settings({ onClose, onAccountsChanged }) {
           {sessions.length > 1 && <button className="btn ghost" style={{ marginTop: 10 }} onClick={revokeOthers}>Déconnecter les autres appareils</button>}
         </div>
 
+        {/* Apparence — arrière-plan */}
+        <Apparence />
+
         {/* Options avancées */}
         <div className="ss-section ss-avance">
           <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 15 }}><Icon name="sliders" size={17} /> Options avancées</div>
@@ -763,7 +1009,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
           {/* Comptes mail externes (IMAP/SMTP) */}
           <div style={{ marginTop: 18 }}>
             <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="mail" size={16} /> Comptes mail externes</div>
-            <div className="setting-desc">Connectez Gmail, Outlook ou toute boîte IMAP/SMTP pour <b>envoyer et recevoir</b> depuis Comet. Ces messages ne sont <b>pas chiffrés de bout en bout</b> ; vos identifiants sont chiffrés au repos. Le courrier Comet ↔ Comet reste E2EE.</div>
+            <div className="setting-desc">Connectez Gmail, Outlook ou toute boîte IMAP/SMTP pour <b>envoyer et recevoir</b> depuis Crymios. Ces messages ne sont <b>pas chiffrés de bout en bout</b> ; vos identifiants sont chiffrés au repos. Le courrier Crymios ↔ Crymios reste E2EE.</div>
 
             {/* Connexion en un clic (OAuth) — sans mot de passe d'application */}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
@@ -784,8 +1030,11 @@ export default function Settings({ onClose, onAccountsChanged }) {
                 <div key={a.id} className="alias-row">
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>{a.label || a.email}{a.oauth && <span className="pill" style={{ padding: '1px 7px', fontSize: 11 }}>{a.provider === 'gmail' ? 'Google' : 'Microsoft'}</span>}</div>
-                    <div className="setting-desc" style={{ margin: 0 }}>{a.email}{a.lastError ? ' · ⚠ ' + a.lastError.slice(0, 40) : a.lastSync ? ' · synchronisé' : ' · jamais synchronisé'}</div>
+                    <div className="setting-desc" style={{ margin: 0 }}>{a.email}{a.accesPerdu ? ' · ⚠ accès perdu, à reconnecter' : a.lastError ? ' · ⚠ ' + a.lastError.slice(0, 40) : a.lastSync ? ' · synchronisé' : ' · jamais synchronisé'}</div>
                   </div>
+                  {a.accesPerdu && a.oauth && (
+                    <button type="button" className="btn ghost" disabled={!oauthReady.includes(a.provider)} onClick={() => startOAuth(a.provider)} title={a.lastError || ''}>Reconnecter</button>
+                  )}
                   <button className="icon-btn" onClick={() => syncAccount(a)} title="Synchroniser"><Icon name="inbox" size={15} /></button>
                   <button className="icon-btn" onClick={() => delAccount(a)} title="Déconnecter"><Icon name="trash" size={15} /></button>
                 </div>
@@ -814,7 +1063,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
           {user.isAdmin && (
             <div style={{ marginTop: 18 }}>
               <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="comet" size={16} /> Assistant IA</div>
-              <div className="setting-desc">Active un <b>assistant IA</b> dans Comet (onglet <b>Assistant IA</b>). Il tourne <b>via le connecteur</b>, sur l'IA de votre organisation (ex. Ollama local) — <b>aucune donnée envoyée à un tiers</b>. Désactivé par défaut.</div>
+              <div className="setting-desc">Active un <b>assistant IA</b> dans Crymios (onglet <b>Assistant IA</b>). Il tourne <b>via le connecteur</b>, sur l'IA de votre organisation (ex. Ollama local) — <b>aucune donnée envoyée à un tiers</b>. Désactivé par défaut.</div>
               <label className="check-row" style={{ marginTop: 8 }}>
                 <input type="checkbox" checked={aiEnabled} onChange={(e) => toggleAi(e.target.checked)} />
                 <span>Activer l'assistant IA (le connecteur doit tourner avec <code>--ai-url</code>)</span>
@@ -833,7 +1082,7 @@ export default function Settings({ onClose, onAccountsChanged }) {
           {/* Boîtes aux lettres partagées (E2EE) */}
           <div style={{ marginTop: 18 }}>
             <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Icon name="users" size={16} /> Boîtes aux lettres partagées</div>
-            <div className="setting-desc">Une adresse d'équipe (ex. <b>support@comet.mail</b>) que <b>plusieurs membres</b> consultent et depuis laquelle ils répondent. <b>Chiffrée de bout en bout</b> : chaque membre reçoit la clé de la boîte, le serveur ne lit rien. Elle apparaît dans <b>Courrier</b>.</div>
+            <div className="setting-desc">Une adresse d'équipe (ex. <b>support@crymios.mail</b>) que <b>plusieurs membres</b> consultent et depuis laquelle ils répondent. <b>Chiffrée de bout en bout</b> : chaque membre reçoit la clé de la boîte, le serveur ne lit rien. Elle apparaît dans <b>Courrier</b>.</div>
             <div className="card" style={{ marginTop: 10 }}>
               {boxes.length === 0 && <div className="empty" style={{ padding: 16 }}>Aucune boîte partagée.</div>}
               {boxes.map((b) => (
@@ -849,10 +1098,10 @@ export default function Settings({ onClose, onAccountsChanged }) {
             <form onSubmit={createBox} style={{ marginTop: 10 }}>
               <div className="row2">
                 <div className="field"><label>Nom</label><input value={boxForm.name} onChange={(e) => setBoxForm({ ...boxForm, name: e.target.value })} placeholder="Support client" /></div>
-                <div className="field"><label>Adresse</label><input value={boxForm.address} onChange={(e) => setBoxForm({ ...boxForm, address: e.target.value })} placeholder="support@comet.mail" /></div>
+                <div className="field"><label>Adresse</label><input value={boxForm.address} onChange={(e) => setBoxForm({ ...boxForm, address: e.target.value })} placeholder="support@crymios.mail" /></div>
               </div>
-              <div className="field" style={{ marginTop: 6 }}><label>Membres (e-mails internes)</label><input value={boxForm.members} onChange={(e) => setBoxForm({ ...boxForm, members: e.target.value })} placeholder="lea@comet.mail, marc@comet.mail" /></div>
-              <div className="hint" style={{ marginTop: 4 }}>Vous êtes ajouté automatiquement comme propriétaire. Seuls des comptes Comet (avec clé) peuvent être membres.</div>
+              <div className="field" style={{ marginTop: 6 }}><label>Membres (e-mails internes)</label><input value={boxForm.members} onChange={(e) => setBoxForm({ ...boxForm, members: e.target.value })} placeholder="lea@crymios.mail, marc@crymios.mail" /></div>
+              <div className="hint" style={{ marginTop: 4 }}>Vous êtes ajouté automatiquement comme propriétaire. Seuls des comptes Crymios (avec clé) peuvent être membres.</div>
               {boxErr && <div className="alert" style={{ marginTop: 8 }}>{boxErr}</div>}
               <button className="btn" style={{ marginTop: 8 }} disabled={boxBusy}>{boxBusy ? 'Création…' : 'Créer la boîte partagée'}</button>
             </form>

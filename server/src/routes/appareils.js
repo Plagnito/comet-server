@@ -6,6 +6,7 @@ import {
   accuserReception, enAttentePour, purgerCeQuiPeutLEtre,
   JOURS_AVANT_ABANDON,
 } from '../services/remisedirecte.js';
+import { elementsPourAppareil } from './mail.js';
 
 // Les appareils d'un compte, et la remise directe qui s'appuie dessus.
 // Le pourquoi et les limites exactes sont dans services/remisedirecte.js.
@@ -60,6 +61,29 @@ router.get('/en-attente', (req, res) => {
   const cle = String(req.query.cle || '');
   if (!cle) return res.status(400).json({ error: 'Identifiant d\'appareil manquant.' });
   res.json({ items: enAttentePour(req.user.id, cle) });
+});
+
+/**
+ * Ce que cet appareil doit garder, prêt à être écrit chez lui : une page d'éléments
+ * complets (voir `elementsPourAppareil`), sans rien marquer lu.
+ *
+ * `disparus` : des éléments encore suivis que le compte n'a plus (supprimés ailleurs
+ * entre-temps, éphémère expiré). L'appareil les accuse tels quels : il n'y a rien à
+ * garder, et l'accusé referme le suivi.
+ */
+router.get('/elements', (req, res) => {
+  const cle = String(req.query.cle || '');
+  if (!cle) return res.status(400).json({ error: 'Identifiant d\'appareil manquant.' });
+  const limite = Math.min(Math.max(Number.parseInt(req.query.limite, 10) || 20, 1), 50);
+  // `apres` : l'appareil peut laisser un élément en attente (pièce jointe encore en
+  // route, message éphémère qu'il ne garde pas) ; sans curseur, ces éléments-là
+  // occuperaient indéfiniment la première page et il ne verrait jamais la suite.
+  const apres = Number.parseInt(req.query.apres, 10) || 0;
+  const ids = enAttentePour(req.user.id, cle).filter((id) => id > apres);
+  const page = ids.slice(0, limite);
+  const items = elementsPourAppareil(req.user.id, page);
+  const trouves = new Set(items.map((i) => i.itemId));
+  res.json({ items, disparus: page.filter((id) => !trouves.has(id)), reste: Math.max(ids.length - page.length, 0) });
 });
 
 /**

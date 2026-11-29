@@ -1,9 +1,9 @@
 {
   "name": "comet",
-  "version": "1.0.3",
+  "version": "1.0.6",
   "private": true,
   "author": "Plagnito",
-  "description": "Comet — suite de productivité native (mail E2EE, calendrier, contacts, tâches, notes)",
+  "description": "Crymios — suite de productivité native (mail E2EE, calendrier, contacts, tâches, notes)",
   "type": "module",
   "main": "desktop/main.cjs",
   "scripts": {
@@ -29,7 +29,7 @@
   },
   "build": {
     "appId": "com.plagnito.comet-server",
-    "productName": "Comet",
+    "productName": "Crymios",
     "npmRebuild": false,
     "directories": {
       "output": "release",
@@ -49,7 +49,8 @@
       "target": [
         "nsis"
       ],
-      "artifactName": "Comet-Setup-${version}.${ext}"
+      "executableName": "Comet",
+      "artifactName": "Crymios-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -61,7 +62,7 @@
         "dmg"
       ],
       "category": "public.app-category.productivity",
-      "artifactName": "Comet-${version}.${ext}"
+      "artifactName": "Crymios-${version}.${ext}"
     },
     "linux": {
       "target": [
@@ -69,7 +70,7 @@
         "deb"
       ],
       "category": "Office",
-      "artifactName": "Comet-${version}.${ext}",
+      "artifactName": "Crymios-${version}.${ext}",
       "maintainer": "Plagnito"
     }
   }

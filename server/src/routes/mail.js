@@ -2,19 +2,77 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
-import { deliverMessage } from '../services/mail.js';
+import { deliverMessage, parentAutorise } from '../services/mail.js';
 import { versAdresseInterne } from '../federation/config.js';
 import { controlerEnvoi, planifierEnvoi } from '../federation/service.js';
 import { ErreurFederation } from '../federation/pairs.js';
 import { applyRules } from '../services/rules.js';
+import { isOwnedCategoryFolder } from '../services/categories.js';
 import { applyBoxRoutes } from '../services/boxroutes.js';
 import { suivreLivraison } from '../services/remisedirecte.js';
 import { apercu } from '../services/apercu.js';
 import { etatQuota } from '../services/quota.js';
 import { notifyUser } from '../ws.js';
+import { aUneBox, boxConnectee, demanderALaBox } from '../services/box.js';
+import { depotActif, inviteActif } from '../services/depot.js';
 
+import { adresseEnregistree } from '../services/address-reservation.js';
 const router = Router();
 router.use(authRequired);
+
+// ── Box maison : qui sert cette demande ? ─────────────────────────────────
+//
+// Un compte qui a une box (services/box.js) la laisse servir les LECTURES de sa boîte :
+// liste, compteurs, synchronisation. Pour un message précis, le central répond tant
+// qu'il en a encore la copie (brouillons, envois programmés, ou option « oubli »
+// désactivée), et passe la main à la box sinon.
+//
+// Box hors ligne : le central répond avec ce qu'il a encore, et le dit par l'en-tête
+// `X-Comet-Box: injoignable` — mieux vaut une boîte partielle annoncée comme telle
+// qu'une page d'erreur. Pour un message que seule la box détient, c'est un 503 clair.
+const LECTURES_PAR_LA_BOX = new Set(['/', '/counts', '/sync']);
+const ENTETES_RELAYES = new Set(['content-type', 'content-disposition', 'x-content-type-options']);
+
+router.use(async (req, res, next) => {
+  if (!aUneBox(req.user.id)) return next();
+  const surUnMessage = /^\/(\d+)(\/[a-z]+(?:\/\d+)?)?$/.exec(req.path);
+  let versLaBox = false;
+  if (req.method === 'GET' && LECTURES_PAR_LA_BOX.has(req.path)) versLaBox = true;
+  else if (surUnMessage) {
+    const suite = surUnMessage[2] || '';
+    const relayable = (req.method === 'GET' && (suite === '' || suite.startsWith('/attachment/')))
+      || ((req.method === 'PATCH' || req.method === 'DELETE') && suite === '')
+      || (req.method === 'POST' && suite === '/snooze');
+    versLaBox = relayable && !db.prepare('SELECT 1 FROM mail_items WHERE id = ? AND user_id = ?').get(surUnMessage[1], req.user.id);
+  }
+  if (!versLaBox) return next();
+
+  if (boxConnectee(req.user.id)) {
+    try {
+      const r = await demanderALaBox(req.user.id, {
+        methode: req.method,
+        chemin: req.path + (req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : ''),
+        corps: req.method === 'GET' ? null : req.body,
+      });
+      res.set('X-Comet-Box', 'box');
+      for (const [k, v] of Object.entries(r.entetes || {})) if (ENTETES_RELAYES.has(k.toLowerCase())) res.set(k, v);
+      // Ce que la box rend est servi sous NOTRE origine : on n'y laisse passer que du JSON
+      // ou des octets à télécharger. Une box compromise (ou un jeton de box volé) ne doit
+      // pas pouvoir faire servir une page HTML au nom de Comet.
+      if (!/^application\/json\b/i.test(res.get('Content-Type') || '')) {
+        res.set('Content-Type', 'application/octet-stream');
+        if (!/^attachment\b/i.test(res.get('Content-Disposition') || '')) res.set('Content-Disposition', 'attachment');
+      }
+      res.set('X-Content-Type-Options', 'nosniff');
+      return res.status(Number(r.statut) || 502).send(Buffer.from(String(r.corps || ''), 'base64'));
+    } catch { /* box tombée pendant la demande : on retombe sur le central */ }
+  }
+  res.set('X-Comet-Box', 'injoignable');
+  if (surUnMessage) {
+    return res.status(503).json({ error: "Votre box est injoignable : ce message n'est gardé que chez elle.", code: 'box-injoignable' });
+  }
+  next();
+});
 
 const SYSTEM_FOLDERS = ['inbox', 'sent', 'drafts', 'archive', 'trash', 'scheduled'];
 const MOVE_TARGETS = ['inbox', 'archive', 'trash']; // destinations autorisées d'un déplacement manuel
@@ -72,8 +130,11 @@ function senderMapFor(ids) {
   const uniq = [...new Set(ids.filter(Boolean))];
   if (!uniq.length) return map;
   const ph = uniq.map(() => '?').join(',');
-  for (const u of db.prepare(`SELECT id, email, display_name, avatar_color, distant_domaine, public_key, cle_changee_le, is_system, is_box FROM users WHERE id IN (${ph})`).all(...uniq)) {
+  for (const u of db.prepare(`SELECT id, email, display_name, avatar_color, distant_domaine, public_key, sign_public_key, cle_changee_le, is_system, is_box FROM users WHERE id IN (${ph})`).all(...uniq)) {
     const s = { id: u.id, email: u.email, displayName: u.display_name, avatarColor: u.avatar_color };
+    // Clé de signature de l'expéditeur, telle que l'annuaire la connaît : l'appareil la
+    // compare à celle qui a signé le message et à celle qu'il a retenue.
+    if (u.sign_public_key && !u.is_system && !u.is_box) s.signPublicKey = u.sign_public_key;
     // Correspondant d'un autre serveur Comet : de quoi afficher le badge et calculer le
     // numéro de sécurité (sa clé publique), et avertir si elle a changé.
     if (u.distant_domaine) s.federe = { domaine: u.distant_domaine, publicKey: u.public_key || null, cleChangeeLe: u.cle_changee_le || null };
@@ -108,12 +169,12 @@ function recipientsMapFor(messageIds) {
 function emailToId(raw) {
   let email = String(raw || '').trim().toLowerCase();
   if (!email) return null;
-  if (!email.includes('@')) email = `${email}@comet.mail`;
+  email = adresseEnregistree(email); // nom nu ou adresse maison (crymios.mail = comet.mail)
   // Adresse au nom de NOTRE domaine fédéré (« x@serveur-a.fr ») : le compte exact s'il
   // existe, sinon son adresse interne « x@comet.mail ».
   const exact = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (exact) return exact.id;
-  email = versAdresseInterne(email);
+  email = adresseEnregistree(versAdresseInterne(email));
   const u = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (u) return u.id;
   // Adresses alias actives → compte propriétaire
@@ -153,7 +214,8 @@ router.get('/counts', (req, res) => {
 // ── Liste ─────────────────────────────────────────────────────────────────
 router.get('/', (req, res) => {
   const reqFolder = req.query.folder;
-  const folder = (SYSTEM_FOLDERS.includes(reqFolder) || reqFolder === 'snoozed') ? reqFolder : 'inbox';
+  // Une catégorie (« cat:<id> ») n'est listable que par son propriétaire ; sinon, boîte de réception.
+  const folder = (SYSTEM_FOLDERS.includes(reqFolder) || reqFolder === 'snoozed' || isOwnedCategoryFolder(req.user.id, reqFolder)) ? reqFolder : 'inbox';
   const q = String(req.query.q || '').trim().toLowerCase();
   const showRecipients = folder === 'sent' || folder === 'drafts' || folder === 'scheduled';
 
@@ -222,7 +284,10 @@ router.get('/sync', (req, res) => {
 
   // Première synchronisation : les déclencheurs ne valent que pour l'avenir, le journal
   // ne connaît donc pas les messages déjà en base. On envoie l'état courant en entier.
-  if (depuis <= 0) {
+  // Un curseur PLUS GRAND que tout le journal ne vient pas d'ici (celui d'une box retirée
+  // depuis, par exemple) : le prendre au mot ferait croire au client qu'il est à jour.
+  // On repart d'un instantané complet.
+  if (depuis <= 0 || depuis > seqMax) {
     const items = chargerItems(req.user.id, null, limite);
     return res.json({
       curseur: seqMax,
@@ -308,6 +373,54 @@ function chargerItems(userId, ids, limite) {
   }));
 }
 
+/**
+ * REMISE DIRECTE : les éléments qu'un appareil doit garder, sous la forme du DÉTAIL
+ * (`GET /:id`) moins le fil, pour qu'il puisse les afficher seul une fois le serveur
+ * vidé — expéditeur avec ses clés (vérification de signature), destinataires, chiffré
+ * tel qu'il est stocké, pièces du courrier venu du dehors.
+ *
+ * Lecture PURE, et c'est la raison d'être de cette fonction : `GET /:id` marque le
+ * message lu et applique la destruction après lecture. Un appareil qui relève en
+ * arrière-plan ne lit rien ; il ne doit ni faire disparaître la pastille « non lu » sur
+ * les autres appareils, ni détruire un message éphémère que personne n'a ouvert.
+ */
+export function elementsPourAppareil(userId, ids) {
+  const uniq = [...new Set((ids || []).filter((x) => Number.isSafeInteger(x) && x > 0))].slice(0, 100);
+  if (!uniq.length) return [];
+  const rows = db.prepare(`
+    SELECT mi.id AS itemId, mi.folder, mi.is_read AS isRead, mi.is_starred AS isStarred,
+           mi.created_at AS recuLe,
+           m.id AS messageId, m.thread_id AS threadId, m.subject, m.body, m.body_html AS bodyHtml,
+           m.sent_at AS sentAt, m.sender_id AS senderId, m.from_email AS fromEmail,
+           m.ext_from_name AS extFromName, m.is_encrypted AS isEncrypted, m.ciphertext, m.iv,
+           m.expires_at AS expiresAt, m.burn_after_read AS burnAfterRead, m.fed_entete AS fedEntete,
+           mk.enc_key AS encKey
+      FROM mail_items mi
+      JOIN messages m ON m.id = mi.message_id
+      LEFT JOIN message_keys mk ON mk.message_id = m.id AND mk.user_id = mi.user_id
+     WHERE mi.user_id = ? AND mi.id IN (${uniq.map(() => '?').join(',')})
+     ORDER BY mi.id
+  `).all(userId, ...uniq);
+  const senders = senderMapFor(rows.map((r) => r.senderId));
+  return rows.map((r) => {
+    const peers = recipientsView(r.messageId);
+    return {
+      itemId: r.itemId, messageId: r.messageId, threadId: r.threadId, folder: r.folder,
+      isRead: !!r.isRead, isStarred: !!r.isStarred, recuLe: r.recuLe,
+      isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey || null,
+      isEphemeral: !!(r.expiresAt || r.burnAfterRead), burnAfterRead: !!r.burnAfterRead, expiresAt: r.expiresAt || null,
+      subject: r.isEncrypted ? null : (r.subject || '(sans objet)'),
+      body: r.isEncrypted ? null : r.body,
+      bodyHtml: r.isEncrypted ? null : (r.bodyHtml || null),
+      attachments: [],
+      sentAt: r.sentAt,
+      from: applyFrom(senders.get(r.senderId) || null, r.fromEmail, r.extFromName),
+      to: peers.to, cc: peers.cc,
+      federe: r.fedEntete ? JSON.parse(r.fedEntete) : null,
+    };
+  });
+}
+
 // ── Détail ───────────────────────────────────────────────────────────────
 /**
  * Ce que pèse la boîte, et sa limite — pour le dire AVANT qu'un message soit refusé.
@@ -372,7 +485,11 @@ router.get('/:id', (req, res) => {
 
 // ── Envoi ───────────────────────────────────────────────────────────────
 router.post('/', (req, res) => {
-  const { subject = '', body = '', inReplyTo = null, draftId = null, encrypted = false } = req.body;
+  const { subject = '', body = '', draftId = null, encrypted = false } = req.body;
+  // On ne répond qu'à un message qu'on a dans SA boîte. Les identifiants de message se
+  // suivent : sans ce contrôle, n'importe quel compte glissait son courrier dans une
+  // conversation existante de sa cible (hameçonnage « dans le fil »).
+  const inReplyTo = parentAutorise(req.user.id, req.body.inReplyTo);
   const fromEmail = resolveFromEmail(req.user, req.body.fromEmail); // adresse d'émission (alias/pro) ou NULL
   const toRes = resolveRecipients(req.body.to || []);
   const ccRes = resolveRecipients(req.body.cc || []);
@@ -432,8 +549,17 @@ router.post('/', (req, res) => {
     for (const id of ccRes.ids) insR.run(messageId, id, 'cc');
 
     const insItem = db.prepare('INSERT INTO mail_items (user_id, message_id, folder, is_read) VALUES (?, ?, ?, ?)');
+    // Box maison, étape 3 : l'appareil de l'expéditeur a déjà déposé le message chez la box de
+    // ces destinataires (dépôt opaque). Pas de seconde copie ici : ni boîte, ni clé, ni
+    // notification. Seulement avec le drapeau, pour un envoi immédiat, et pour un compte
+    // d'ici qui a une box, ou qui reçoit chez un proche et dont l'appareil relève encore (étape 4,
+    // services/depot.js) — sinon l'annonce est ignorée et la remise se fait comme avant.
+    const deposes = new Set(depotActif() && !isScheduled && Array.isArray(req.body.deposes)
+      ? req.body.deposes.slice(0, 100).map((x) => emailToId(String(x))).filter((id) => id && id !== req.user.id && !estDistant.has(id)
+        && (toRes.ids.includes(id) || ccRes.ids.includes(id)) && (aUneBox(id) || inviteActif(id)))
+      : []);
     // Les correspondants distants n'ont pas de boîte ici : leur copie part chez eux.
-    const inboxRecipients = [...new Set([...toRes.ids, ...ccRes.ids])].filter((id) => !estDistant.has(id));
+    const inboxRecipients = [...new Set([...toRes.ids, ...ccRes.ids])].filter((id) => !estDistant.has(id) && !deposes.has(id));
     if (isScheduled) {
       insItem.run(req.user.id, messageId, 'scheduled', 1); // copie de l'expéditeur en attente
     } else {
@@ -454,7 +580,7 @@ router.post('/', (req, res) => {
     const insK = db.prepare('INSERT OR IGNORE INTO message_keys (message_id, user_id, enc_key) VALUES (?, ?, ?)');
     for (const [email, encKey] of Object.entries(keys)) {
       const uid = emailToId(email);
-      if (uid && encKey) insK.run(messageId, uid, encKey);
+      if (uid && encKey && !deposes.has(uid)) insK.run(messageId, uid, encKey);
     }
     // Copie pour les autres serveurs : mise en file, livrée signée en arrière-plan.
     if (!isScheduled && distants.length) planifierEnvoi(messageId, req.user);
@@ -497,6 +623,10 @@ router.post('/draft', (req, res) => {
     db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, is_encrypted = 1, sent_at = datetime('now') WHERE id = ?").run(ciphertext, iv, messageId);
     db.prepare('DELETE FROM recipients WHERE message_id = ?').run(messageId);
     db.prepare('DELETE FROM message_keys WHERE message_id = ?').run(messageId);
+    // Le contenu du brouillon vit dans `messages`, que le journal de synchronisation ne
+    // suit pas : sans cette écriture neutre sur l'élément, un appareil (ou la box) qui
+    // synchronise garderait l'ancienne version du brouillon.
+    db.prepare('UPDATE mail_items SET is_read = is_read WHERE id = ?').run(item.id);
   } else {
     const info = db.prepare(
       'INSERT INTO messages (thread_id, sender_id, subject, body, is_sent, is_encrypted, ciphertext, iv) VALUES (?, ?, \'\', \'\', 0, 1, ?, ?)'
@@ -521,7 +651,7 @@ router.patch('/:id', (req, res) => {
   const sets = [], params = [];
   if (typeof req.body.isRead === 'boolean') { sets.push('is_read = ?'); params.push(req.body.isRead ? 1 : 0); }
   if (typeof req.body.isStarred === 'boolean') { sets.push('is_starred = ?'); params.push(req.body.isStarred ? 1 : 0); }
-  if (typeof req.body.folder === 'string' && MOVE_TARGETS.includes(req.body.folder)) { sets.push('folder = ?'); params.push(req.body.folder); }
+  if (typeof req.body.folder === 'string' && (MOVE_TARGETS.includes(req.body.folder) || isOwnedCategoryFolder(req.user.id, req.body.folder))) { sets.push('folder = ?'); params.push(req.body.folder); }
   if (!sets.length) return res.status(400).json({ error: 'Rien à modifier' });
   params.push(item.id);
   db.prepare(`UPDATE mail_items SET ${sets.join(', ')} WHERE id = ?`).run(...params);

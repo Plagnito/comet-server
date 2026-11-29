@@ -11,11 +11,24 @@
 // volontairement ces messages de l'enveloppe E2EE, vers l'IA de son organisation.
 // Rendre l'assistant réellement aveugle demanderait de chiffrer le prompt pour une
 // paire de clés propre au connecteur — non fait à ce jour (cf. rapport).
+//
+// Loi E2EE-COMPUTE : cette sortie n'a lieu qu'après un consentement EXPLICITE qui nomme
+// le destinataire (consentementAgent, appelé par Chat.jsx), et le serveur n'en garde
+// rien après le traitement.
+
+/** Le texte du consentement : QUI reçoit, QUOI, et ce que ça implique pour les autres membres. */
+export function texteConsentementAgent({ canal, nbMessages, hote }) {
+  return `Envoyer à l'assistant IA les ${nbMessages} derniers messages de « ${canal} », DÉCHIFFRÉS ?\n\n`
+    + `Destinataire : l'IA de votre organisation, via le serveur Crymios ${hote} puis le connecteur IA raccordé à ce serveur, `
+    + `qui les transmet à son fournisseur d'IA.\n\n`
+    + `Ces messages, y compris ceux des AUTRES membres du canal, sortiront du chiffrement de bout en bout `
+    + `le temps du traitement (le serveur les efface ensuite). Les autres membres n'ont pas donné leur accord.`;
+}
 import { api } from './api.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const SYSTEM = `Tu es l'assistant IA intégré à Comet (suite de productivité d'équipe). Tu participes à un canal.
+const SYSTEM = `Tu es l'assistant IA intégré à Crymios (suite de productivité d'équipe). Tu participes à un canal.
 À partir de la conversation et de la demande, tu produis un PLAN concret et tu réponds STRICTEMENT en JSON valide, sans aucun texte autour, au format exact :
 {
   "reply": "réponse courte au canal, en français",
@@ -31,7 +44,9 @@ Règles : "pipeline" peut être null s'il n'y a pas de plan. Les actions "task" 
 export async function runAgent({ request, transcript = [], contextSize = 50 }) {
   const convo = transcript.slice(-contextSize).map((m) => `${m.who}: ${m.text}`).join('\n');
   const prompt = `${SYSTEM}\n\n--- Conversation (derniers messages) ---\n${convo}\n\n--- Demande adressée à @ia ---\n${request}\n\nRéponds en JSON.`;
-  const { job } = await api.post('/assistant/ask', { prompt });
+  // contexteChiffre : le serveur efface la question dès la réponse et la réponse dès
+  // qu'elle est lue (server/src/routes/assistant.js) — elle contient des messages E2EE.
+  const { job } = await api.post('/assistant/ask', { prompt, contexteChiffre: true });
   for (let i = 0; i < 120; i++) {
     await sleep(1500);
     const r = await api.get(`/assistant/job/${job.id}`);

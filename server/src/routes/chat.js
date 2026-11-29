@@ -3,13 +3,14 @@ import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { notifyUser } from '../ws.js';
 
+import { adresseEnregistree } from '../services/address-reservation.js';
 const router = Router();
 router.use(authRequired);
 
 function emailToId(raw) {
   let e = String(raw || '').trim().toLowerCase();
   if (!e) return null;
-  if (!e.includes('@')) e = `${e}@comet.mail`;
+  e = adresseEnregistree(e); // nom nu ou adresse maison (crymios.mail = comet.mail)
   return db.prepare('SELECT id FROM users WHERE email = ?').get(e)?.id || null;
 }
 const senderView = (id) => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, getToken } from '../api.js';
+import { retentionText } from '../categories.js';
 import { useAuth } from '../auth.jsx';
 import { decryptMessage } from '../crypto.js';
 import { requestFile, decryptAttachment } from '../p2p.js';
@@ -7,8 +8,30 @@ import { Avatar } from '../components/shell-meta.jsx';
 import Icon from '../components/Icon.jsx';
 import MailHtmlView from '../components/MailHtmlView.jsx';
 import VerificationFederee from '../components/VerificationFederee.jsx';
+import SignatureAuteur from '../components/SignatureAuteur.jsx';
+import { verifierContenu, etatSignature } from '../crypto.js';
+import { retenirDescripteur } from '../depot-app.js';
+import { cleSignatureRetenue, retenirCleSignature } from '../federation.js';
+
+// Adresse fédérée de ce compte (les lecteurs signés d'un message venu d'un autre serveur
+// la portent, pas l'adresse locale).
+let etatFedPromis = null;
+const adresseFederee = () => (etatFedPromis ||= api.get('/federation/etat').then((e) => e?.adresse || null).catch(() => null));
 import ExtMail from './ExtMail.jsx';
 import SharedMail from './SharedMail.jsx';
+import ChezUnProche from './ChezUnProche.jsx';
+import { carnetInvite, messagesInvite, suivreInvite } from '../invite-app.js';
+import { BandeauConservation } from '../components/ConservationCourrier.jsx';
+import { ArchivageAuto } from '../components/ArchiveUsb.jsx';
+import { ReleveAuto, useCourrierLocal } from '../components/RemiseDirecte.jsx';
+import { modifierLocal, supprimerLocal } from '../courrier-local.js';
+import { suivreCanalBox, requeteBox } from '../boxcanal-app.js';
+
+// Remise directe : les dossiers où une copie gardée sur ce PC peut se trouver. Les envois,
+// brouillons et envois programmés ne sont jamais effacés du serveur, et le report n'existe
+// que sur le serveur.
+const dossierLocalPossible = (f) => f === 'inbox' || f === 'archive' || f === 'trash' || f.startsWith('cat:');
+const sansBalises = (html) => String(html || '').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ');
 
 const fmtSize = (n) => (n < 1024 ? `${n} o`
   : n < 1048576 ? `${(n / 1024).toFixed(0)} Ko`
@@ -50,7 +73,7 @@ function fmtDate(s) {
 }
 
 export default function Mail({ query, reloadKey, counts, openCompose, onChanged, onNavigate }) {
-  const { privateKey } = useAuth();
+  const { privateKey, user } = useAuth();
   const [folder, setFolder] = useState('inbox');
   const [items, setItems] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -59,9 +82,24 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
   const [dl, setDl] = useState({}); // transferId -> { status, pct, msg }
   const [accounts, setAccounts] = useState([]);     // comptes externes (IMAP/SMTP)
   const [extAccount, setExtAccount] = useState(null); // compte externe actif (ou null = interne)
+  // Box maison, étape 4 : le courrier reçu chez un proche (sur cet appareil seulement).
+  const [proche, setProche] = useState(false);
+  const [procheEtat, setProcheEtat] = useState({ visible: false, nonLus: 0 });
+  useEffect(() => {
+    const maj = async () => {
+      const ms = await messagesInvite(user?.email).catch(() => []);
+      const visible = !!carnetInvite(user?.email) || ms.length > 0;
+      setProcheEtat({ visible, nonLus: ms.filter((m) => !m.lu).length });
+      if (!visible) setProche(false);
+    };
+    maj();
+    return suivreInvite(maj);
+  }, [user?.email]);
   const [boxes, setBoxes] = useState([]);           // boîtes partagées (E2EE)
   const [sharedBox, setSharedBox] = useState(null); // boîte partagée active
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [categories, setCategories] = useState([]); // catégories personnelles (dossiers « cat:<id> »)
+  const [moveOpen, setMoveOpen] = useState(false);
 
   function snoozePresets() {
     const now = new Date();
@@ -82,25 +120,47 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
   // n'est pas un quota, c'est une surprise : on le montre là où le courrier se lit.
   const [quota, setQuota] = useState(null);
   const loadQuota = useCallback(() => { api.get('/mail/quota').then(setQuota).catch(() => setQuota(null)); }, []);
+  // Avec une box maison joignable, c'est ELLE qui garde le courrier : l'indicateur montre sa
+  // place (ce qu'occupe la boîte, ce qui reste sur son support), lue par le canal chiffré.
+  // Le quota du central reste vérifié : il ne réapparaît qu'en alerte, car le central garde
+  // encore un message tant que la box ne l'a pas récupéré.
+  const [boxEspace, setBoxEspace] = useState(null);
+  useEffect(() => {
+    let vivant = true;
+    let minuterie = null;
+    const lire = () => requeteBox('stockage:espace')
+      .then((r) => { if (vivant) setBoxEspace(r && r.total ? r : null); })
+      .catch(() => { if (vivant) setBoxEspace(null); });
+    const arreter = suivreCanalBox((e) => {
+      clearInterval(minuterie);
+      if (e.mode === 'relais' || e.mode === 'local') { lire(); minuterie = setInterval(lire, 5 * 60_000); }
+      else setBoxEspace(null);
+    });
+    return () => { vivant = false; clearInterval(minuterie); arreter(); };
+  }, []);
   const loadAccounts = useCallback(() => { api.get('/accounts').then((r) => setAccounts(r.accounts)).catch(() => {}); }, []);
   const loadBoxes = useCallback(() => { api.get('/shared').then((r) => setBoxes(r.boxes)).catch(() => {}); }, []);
-  useEffect(() => { loadAccounts(); loadBoxes(); loadQuota(); }, [loadAccounts, loadBoxes, loadQuota, reloadKey]);
-  const refreshAll = () => { onChanged(); loadAccounts(); loadBoxes(); loadQuota(); };
+  const loadCategories = useCallback(() => { api.get('/categories').then((r) => setCategories(r.categories)).catch(() => {}); }, []);
+  useEffect(() => { loadAccounts(); loadBoxes(); loadQuota(); loadCategories(); }, [loadAccounts, loadBoxes, loadQuota, loadCategories, reloadKey]);
+  // La catégorie ouverte vient d'être supprimée (depuis les réglages) : retour à la boîte de réception.
+  useEffect(() => { if (folder.startsWith('cat:') && !categories.some((c) => c.folder === folder)) setFolder('inbox'); }, [categories]); // eslint-disable-line react-hooks/exhaustive-deps
+  const refreshAll = () => { onChanged(); loadAccounts(); loadBoxes(); loadQuota(); loadCategories(); };
 
   async function downloadAttachment(att) {
     setDl((d) => ({ ...d, [att.transferId]: { status: 'loading', pct: 0 } }));
     try {
-      let bytes;
-      try {
+      // La copie de secours D'ABORD, s'il y en a une pour moi : elle est chiffrée, à usage
+      // unique, et la prendre la fait quitter le serveur tout de suite. C'est le seul chemin
+      // quand l'expéditeur écrivait depuis Android (pas de pair-à-pair : attendre qu'il réponde
+      // coûtait 20 s pour rien). Sans copie (404), le pair-à-pair comme avant.
+      let bytes = null;
+      const res = await fetch(`/api/attachments/${att.transferId}`, { headers: { Authorization: 'Bearer ' + getToken() } }).catch(() => null);
+      if (res?.ok) {
+        bytes = await decryptAttachment(await res.arrayBuffer(), res.headers.get('X-IV'), att.key);
+      } else {
         bytes = await requestFile(att.transferId, detail.from.id, att.key, {
           onProgress: (r, t) => setDl((d) => ({ ...d, [att.transferId]: { status: 'loading', pct: t ? Math.round((r / t) * 100) : 0 } })),
         });
-      } catch (p2pErr) {
-        // Repli serveur : l'expéditeur est injoignable (le fichier y a été déposé chiffré)
-        const res = await fetch(`/api/attachments/${att.transferId}`, { headers: { Authorization: 'Bearer ' + getToken() } });
-        if (!res.ok) throw p2pErr;
-        const ct = await res.arrayBuffer();
-        bytes = await decryptAttachment(ct, res.headers.get('X-IV'), att.key);
       }
       const url = URL.createObjectURL(new Blob([bytes], { type: att.mimetype }));
       const a = document.createElement('a'); a.href = url; a.download = att.filename; a.click();
@@ -120,6 +180,16 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
     const key = `pj${p.index}`;
     setDl((d) => ({ ...d, [key]: { status: 'loading', pct: 0 } }));
     try {
+      if (p.donnees) {
+        // Copie gardée sur ce PC (remise directe) : la pièce est DANS la copie, le serveur
+        // ne l'a plus. Enregistrée comme un téléchargement, jamais ouverte dans la page.
+        const octets = Uint8Array.from(atob(p.donnees), (c) => c.charCodeAt(0));
+        const url = URL.createObjectURL(new Blob([octets], { type: 'application/octet-stream' }));
+        const a = document.createElement('a'); a.href = url; a.download = p.filename || 'piece-jointe'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setDl((d) => ({ ...d, [key]: { status: 'done' } }));
+        return;
+      }
       const res = await fetch(`/api/mail/${detail.itemId}/attachment/${p.index}`, { headers: { Authorization: 'Bearer ' + getToken() } });
       if (!res.ok) throw new Error(res.status === 404 ? 'Pièce indisponible' : `Erreur ${res.status}`);
       const url = URL.createObjectURL(await res.blob());
@@ -134,7 +204,7 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
   // Fichier volumineux (> 50 Mo) envoyé par torrent : nécessite le client de bureau.
   async function downloadTorrent(att) {
     if (!(window.cometDesktop && window.cometDesktop.torrent)) {
-      setDl((d) => ({ ...d, [att.transferId]: { status: 'error', msg: 'Client Comet (app de bureau) requis pour ce fichier' } }));
+      setDl((d) => ({ ...d, [att.transferId]: { status: 'error', msg: 'Client Crymios (app de bureau) requis pour ce fichier' } }));
       return;
     }
     setDl((d) => ({ ...d, [att.transferId]: { status: 'loading', pct: 0 } }));
@@ -152,11 +222,29 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
     if (decCache.has(o.messageId ?? o.id)) return decCache.get(o.messageId ?? o.id);
     if (!privateKey || !o.encKey) return null;
     try {
-      const dec = await decryptMessage(o.ciphertext, o.iv, o.encKey, privateKey);
+      const brut = await decryptMessage(o.ciphertext, o.iv, o.encKey, privateKey);
+      // Qui a écrit ? Vérifié ici, sur l'appareil ; affiché depuis le texte SIGNÉ.
+      const v = await verifierContenu(brut);
+      const expediteur = o.from?.email || null;
+      const mesAdresses = [user?.email, await adresseFederee()].filter(Boolean);
+      const estExpediteur = !!o.from?.id && o.from.id === user?.id;
+      const etat = etatSignature(v, {
+        cleAnnuaire: o.from?.signPublicKey || null,
+        cleRetenue: cleSignatureRetenue(expediteur),
+        mesAdresses,
+        estExpediteur,
+      });
+      if (etat.retenir && expediteur) retenirCleSignature(expediteur, etat.retenir);
+      // Box maison (étape 3) : l'auteur nous donne le droit de déposer chez sa box. Retenu
+      // seulement si le message est confirmé de lui, et le descripteur signé par la même identité.
+      if (v.objet?.depot && expediteur && !estExpediteur) {
+        retenirDescripteur({ de: expediteur, descripteur: v.objet.depot, niveau: etat.niveau, cleAuteur: v.cle, mesAdresses }).catch(() => {});
+      }
+      const dec = { ...v.objet, signature: { ...etat, cle: v.cle || null } };
       decCache.set(o.messageId ?? o.id, dec);
       return dec;
     } catch { return null; }
-  }, [privateKey]);
+  }, [privateKey, user?.id, user?.email]);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -175,9 +263,71 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
   }, [folder, query, decrypt]);
 
   useEffect(() => { load(); }, [load, reloadKey]);
-  useEffect(() => { setSelected(null); setDetail(null); setSnoozeOpen(false); }, [folder]);
+  useEffect(() => { setSelected(null); setDetail(null); setSnoozeOpen(false); setMoveOpen(false); }, [folder]);
+
+  // ── Remise directe : le courrier que le serveur a oublié, gardé sur ce PC ──────────
+  // Les copies locales se mêlent à la liste du serveur. Un même élément peut exister des
+  // deux côtés tant qu'un autre appareil ne l'a pas confirmé : la version du serveur
+  // l'emporte alors, et les actions s'appliquent aux deux.
+  const locaux = useCourrierLocal();
+  const [lignesLocales, setLignesLocales] = useState([]);
+  useEffect(() => {
+    let vivant = true;
+    const q = String(query || '').trim().toLowerCase();
+    (async () => {
+      if (!dossierLocalPossible(folder)) { setLignesLocales([]); return; }
+      const rows = [];
+      for (const el of locaux) {
+        if (el.folder !== folder) continue;
+        const peopleLabel = el.from?.displayName || el.from?.email || 'Inconnu';
+        let row;
+        if (el.isEncrypted) {
+          const dec = await decrypt(el);
+          row = dec ? { ...el, locked: false, subject: dec.subject || '(sans objet)', snippet: snip(dec.body) } : { ...el, locked: true, subject: 'Message chiffré', snippet: '' };
+        } else {
+          row = { ...el, locked: false, subject: el.subject || '(sans objet)', snippet: snip(el.body || sansBalises(el.bodyHtml)) };
+        }
+        if (q && !`${row.subject} ${row.snippet}`.toLowerCase().includes(q)) continue;
+        rows.push({ ...row, local: true, peopleLabel });
+      }
+      if (vivant) setLignesLocales(rows);
+    })();
+    return () => { vivant = false; };
+  }, [locaux, folder, query, decrypt]);
+  const surServeur = new Set(items.map((i) => i.itemId));
+  const affiches = lignesLocales.length
+    ? [...items, ...lignesLocales.filter((r) => !surServeur.has(r.itemId))].sort((a, b) => String(b.sentAt).localeCompare(String(a.sentAt)))
+    : items;
+  const estLocal = (itemId) => !surServeur.has(itemId) && locaux.some((e) => e.itemId === itemId);
+  const optsLocales = () => ({ email: user.email, publicKey: user.publicKey, privateKey });
+  // Une action sur un élément du serveur dont ce PC a AUSSI une copie : la copie suit, sinon
+  // elle réapparaîtrait dans son ancien état une fois le serveur vidé.
+  const copieSuit = (itemId, f) => { if (locaux.some((e) => e.itemId === itemId)) f().catch(() => {}); };
+  const nonLusLocaux = locaux.filter((e) => e.folder === 'inbox' && !e.isRead && !surServeur.has(e.itemId)).length;
+
+  async function ouvrirLocal(item) {
+    const el = locaux.find((e) => e.itemId === item.itemId) || item;
+    setSelected(el.itemId); setSnoozeOpen(false);
+    const dec = el.isEncrypted ? await decrypt(el) : null;
+    setDetail({
+      ...el,
+      local: true,
+      locked: el.isEncrypted && !dec,
+      subject: el.isEncrypted ? (dec?.subject || '(sans objet)') : el.subject,
+      body: el.isEncrypted ? (dec?.body ?? null) : el.body,
+      bodyHtml: el.isEncrypted ? null : (el.bodyHtml || null),
+      attachments: (el.isEncrypted ? dec?.attachments : null) || [],
+      signature: el.isEncrypted ? (dec?.signature || null) : null,
+      // Les pièces du courrier venu du dehors voyagent DANS la copie (le serveur les a oubliées).
+      pieces: el.isEncrypted ? [] : (el.attachments || []),
+      to: el.to || [], cc: el.cc || [],
+      thread: [],
+    });
+    if (!el.isRead) modifierLocal({ ...optsLocales(), itemId: el.itemId, changements: { isRead: true } }).catch(() => {});
+  }
 
   async function openItem(item) {
+    if (estLocal(item.itemId)) { await ouvrirLocal(item); return; }
     if (folder === 'drafts') {
       const { item: d } = await api.get(`/mail/${item.itemId}`);
       const dec = (await decrypt(d)) || { subject: '', body: '' };
@@ -197,6 +347,7 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
       // l'expéditeur, eux, s'affichent — rien ne signale la perte.
       bodyHtml: d.isEncrypted ? null : (d.bodyHtml || null),
       attachments: (d.isEncrypted ? dec?.attachments : null) || [],
+      signature: d.isEncrypted ? (dec?.signature || null) : null,
       // Pièces jointes du courrier entrant (sur le serveur). Distinctes des pièces d'un
       // message chiffré, qui voyagent en pair-à-pair et vivent DANS le déchiffré.
       pieces: d.attachments || [],
@@ -209,6 +360,7 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
     setDetail(view);
     if (!item.isRead) {
       setItems((prev) => prev.map((i) => (i.itemId === item.itemId ? { ...i, isRead: true } : i)));
+      copieSuit(item.itemId, () => modifierLocal({ ...optsLocales(), itemId: item.itemId, changements: { isRead: true } }));
       onChanged();
     }
   }
@@ -216,8 +368,10 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
   function toggleStar(e, item) {
     e.stopPropagation();
     const v = !item.isStarred;
+    if (estLocal(item.itemId)) { modifierLocal({ ...optsLocales(), itemId: item.itemId, changements: { isStarred: v } }).catch(() => {}); return; }
     setItems((prev) => prev.map((i) => (i.itemId === item.itemId ? { ...i, isStarred: v } : i)));
     api.patch(`/mail/${item.itemId}`, { isStarred: v }).catch(() => {});
+    copieSuit(item.itemId, () => modifierLocal({ ...optsLocales(), itemId: item.itemId, changements: { isStarred: v } }));
   }
 
   function afterRemove(itemId) {
@@ -225,11 +379,33 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
     if (selected === itemId) { setSelected(null); setDetail(null); }
     onChanged();
   }
-  async function move(itemId, toFolder) { await api.patch(`/mail/${itemId}`, { folder: toFolder }); afterRemove(itemId); }
-  async function remove(itemId) { await api.del(`/mail/${itemId}`); afterRemove(itemId); }
+  async function move(itemId, toFolder) {
+    if (estLocal(itemId)) await modifierLocal({ ...optsLocales(), itemId, changements: { folder: toFolder } });
+    else {
+      await api.patch(`/mail/${itemId}`, { folder: toFolder });
+      copieSuit(itemId, () => modifierLocal({ ...optsLocales(), itemId, changements: { folder: toFolder } }));
+    }
+    setMoveOpen(false); afterRemove(itemId); loadCategories();
+  }
+  async function remove(itemId) {
+    if (estLocal(itemId)) {
+      // Depuis la corbeille, la copie de ce PC est la DERNIÈRE : le serveur l'a déjà oubliée.
+      const el = locaux.find((e) => e.itemId === itemId);
+      if (el?.folder === 'trash' && !window.confirm('Ce message n’existe plus que sur ce PC. Le supprimer définitivement ?')) return;
+      await supprimerLocal({ ...optsLocales(), itemId });
+    } else {
+      await api.del(`/mail/${itemId}`);
+      copieSuit(itemId, () => supprimerLocal({ ...optsLocales(), itemId }));
+    }
+    afterRemove(itemId);
+  }
   async function markUnread(itemId) {
-    await api.patch(`/mail/${itemId}`, { isRead: false });
-    setItems((prev) => prev.map((i) => (i.itemId === itemId ? { ...i, isRead: false } : i)));
+    if (estLocal(itemId)) await modifierLocal({ ...optsLocales(), itemId, changements: { isRead: false } });
+    else {
+      await api.patch(`/mail/${itemId}`, { isRead: false });
+      setItems((prev) => prev.map((i) => (i.itemId === itemId ? { ...i, isRead: false } : i)));
+      copieSuit(itemId, () => modifierLocal({ ...optsLocales(), itemId, changements: { isRead: false } }));
+    }
     setSelected(null); setDetail(null); onChanged();
   }
 
@@ -239,7 +415,11 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
     openCompose({ to: [detail.from.email], subject: base.startsWith('RE:') ? base : `RE: ${base}`, inReplyTo: detail.messageId });
   }
 
-  const folderLabel = FOLDERS.find((f) => f.key === folder)?.label;
+  const currentCat = categories.find((c) => c.folder === folder) || null;
+  const folderLabel = currentCat ? currentCat.name : FOLDERS.find((f) => f.key === folder)?.label;
+  // Destinations du bouton « Classer » : boîte de réception, archives et catégories, sauf le dossier courant.
+  const moveTargets = [{ folder: 'inbox', name: 'Boîte de réception' }, { folder: 'archive', name: 'Archives' }, ...categories]
+    .filter((t) => t.folder !== folder);
 
   return (
     <div className="mail">
@@ -248,18 +428,36 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
         <div className="folders-label">Dossiers</div>
         {FOLDERS.map((f) => {
           const c = counts[f.key] || { total: 0, unread: 0 };
-          const badge = f.key === 'inbox' ? c.unread : (f.key === 'drafts' || f.key === 'scheduled' || f.key === 'snoozed') ? c.total : 0;
+          const badge = f.key === 'inbox' ? c.unread + nonLusLocaux : (f.key === 'drafts' || f.key === 'scheduled' || f.key === 'snoozed') ? c.total : 0;
           return (
-            <button key={f.key} className={`folder ${folder === f.key && !extAccount && !sharedBox ? 'active' : ''}`} onClick={() => { setFolder(f.key); setExtAccount(null); setSharedBox(null); }}>
+            <button key={f.key} className={`folder ${folder === f.key && !extAccount && !sharedBox && !proche ? 'active' : ''}`} onClick={() => { setFolder(f.key); setExtAccount(null); setSharedBox(null); setProche(false); }}>
               <Icon name={f.icon} size={18} />
               <span className="lbl">{f.label}</span>
               {badge > 0 && <span className="count">{badge}</span>}
             </button>
           );
         })}
+        {categories.length > 0 && <div className="folders-label" style={{ marginTop: 14 }}>Catégories</div>}
+        {categories.map((c) => {
+          const cnt = counts[c.folder] || { unread: c.unread };
+          return (
+            <button key={c.id} className={`folder ${folder === c.folder && !extAccount && !sharedBox && !proche ? 'active' : ''}`} onClick={() => { setFolder(c.folder); setExtAccount(null); setSharedBox(null); setProche(false); }} title={retentionText(c, categories) || c.name}>
+              <span className="cat-dot" style={{ background: c.color }} />
+              <span className="lbl" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+              {cnt.unread > 0 && <span className="count">{cnt.unread}</span>}
+            </button>
+          );
+        })}
+        {procheEtat.visible && (
+          <button className={`folder ${proche ? 'active' : ''}`} onClick={() => { setProche(true); setExtAccount(null); setSharedBox(null); setSelected(null); setDetail(null); }} title="Courrier reçu chez la box d’un proche, gardé sur cet appareil">
+            <Icon name="archive" size={18} />
+            <span className="lbl">Reçus chez un proche</span>
+            {procheEtat.nonLus > 0 && <span className="count">{procheEtat.nonLus}</span>}
+          </button>
+        )}
         {boxes.length > 0 && <div className="folders-label" style={{ marginTop: 14 }}>Boîtes partagées</div>}
         {boxes.map((b) => (
-          <button key={b.id} className={`folder ${sharedBox?.id === b.id ? 'active' : ''}`} onClick={() => { setSharedBox(b); setExtAccount(null); setSelected(null); setDetail(null); }} title={b.address}>
+          <button key={b.id} className={`folder ${sharedBox?.id === b.id && !proche ? 'active' : ''}`} onClick={() => { setSharedBox(b); setExtAccount(null); setProche(false); setSelected(null); setDetail(null); }} title={b.address}>
             <Icon name="users" size={18} />
             <span className="lbl" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.name}</span>
             {b.unread > 0 && <span className="count">{b.unread}</span>}
@@ -267,14 +465,43 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
         ))}
         {accounts.length > 0 && <div className="folders-label" style={{ marginTop: 14 }}>Comptes externes</div>}
         {accounts.map((a) => (
-          <button key={a.id} className={`folder ${extAccount?.id === a.id ? 'active' : ''}`} onClick={() => { setExtAccount(a); setSharedBox(null); setSelected(null); setDetail(null); }} title={a.email}>
+          <button key={a.id} className={`folder ${extAccount?.id === a.id && !proche ? 'active' : ''}`} onClick={() => { setExtAccount(a); setSharedBox(null); setProche(false); setSelected(null); setDetail(null); }} title={a.email}>
             <Icon name="mail" size={18} />
             <span className="lbl" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.label || a.email}</span>
             {a.unread > 0 && <span className="count">{a.unread}</span>}
           </button>
         ))}
 
-        {quota && (
+        {boxEspace ? (() => {
+          // Avec une place réservée : la part prise de cette place. Sinon : le remplissage du support.
+          const pct = boxEspace.limite
+            ? Math.min(100, Math.round((boxEspace.courrier / boxEspace.limite) * 100))
+            : Math.min(100, Math.round(((boxEspace.total - boxEspace.libre) / boxEspace.total) * 100));
+          const centralAlerte = quota && !quota.illimite && (quota.plein || quota.pourcent >= 80);
+          return (
+            <div className="quota" title={`Votre courrier sur la box : ${fmtSize(boxEspace.courrier)}${boxEspace.limite ? ` sur ${fmtSize(boxEspace.limite)} réservés` : ''}. Support ${boxEspace.externe ? 'externe' : 'de la box'} : ${fmtSize(boxEspace.libre)} libres sur ${fmtSize(boxEspace.total)}.${quota ? ` Serveur : ${quota.illimite ? `${fmtSize(quota.utilises)}, sans limite` : `${fmtSize(quota.utilises)} sur ${fmtSize(quota.limite)}`}.` : ''}`}>
+              <div className="quota-tete">
+                <Icon name="archive" size={14} />
+                <span>Stockage de la box</span>
+                <span className="quota-pct">{pct}&nbsp;%</span>
+              </div>
+              <div className={`quota-barre ${pct >= 95 ? 'plein' : pct >= 80 ? 'haut' : ''}`}>
+                <span style={{ width: `${pct}%` }} />
+              </div>
+              <div className="quota-txt">
+                {boxEspace.limite
+                  ? <>Courrier {fmtSize(boxEspace.courrier)} sur {fmtSize(boxEspace.limite)} réservés</>
+                  : <>Courrier {fmtSize(boxEspace.courrier)} · {fmtSize(boxEspace.libre)} libres sur {fmtSize(boxEspace.total)}</>}
+                {boxEspace.plein
+                  ? <b> — limite atteinte : les nouveaux messages restent sur le serveur.</b>
+                  : pct >= 95 && <b> — la box est presque pleine.</b>}
+              </div>
+              {centralAlerte && (
+                <div className="quota-txt"><b>Serveur : {fmtSize(quota.utilises)} sur {fmtSize(quota.limite)}{quota.plein ? ', plein : les nouveaux messages sont refusés.' : ', bientôt plein.'}</b></div>
+              )}
+            </div>
+          );
+        })() : quota && (
           <div className="quota" title={quota.illimite ? 'Aucune limite' : `${fmtSize(quota.utilises)} sur ${fmtSize(quota.limite)}`}>
             <div className="quota-tete">
               <Icon name="archive" size={14} />
@@ -301,20 +528,28 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
         )}
       </aside>
 
-      {sharedBox ? (
+      {proche ? (
+        <ChezUnProche openCompose={openCompose} />
+      ) : sharedBox ? (
         <SharedMail box={sharedBox} reloadKey={reloadKey} onChanged={refreshAll} />
       ) : extAccount ? (
         <ExtMail account={extAccount} reloadKey={reloadKey} onChanged={refreshAll} />
       ) : (
        <>
       <section className="msglist">
-        <div className="msglist-head">{folderLabel}{loading && <span className="spinner" style={{ width: 13, height: 13, borderWidth: 2 }} />}</div>
-        {items.length === 0 && !loading && (
+        <div className="msglist-head">{currentCat && <span className="cat-dot" style={{ background: currentCat.color }} />}{folderLabel}{loading && <span className="spinner" style={{ width: 13, height: 13, borderWidth: 2 }} />}</div>
+        {currentCat && retentionText(currentCat, categories) && (
+          <div className="cat-retention"><Icon name="clock" size={12} /> {retentionText(currentCat, categories)}</div>
+        )}
+        <ArchivageAuto />
+        <ReleveAuto declencheur={reloadKey} />
+        {folder === 'inbox' && <BandeauConservation onReglages={() => window.dispatchEvent(new CustomEvent('comet:ouvrir-reglages', { detail: { section: 'confidentialite' } }))} />}
+        {affiches.length === 0 && !loading && (
           folder === 'inbox' && !query ? (
             <div className="empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14, textAlign: 'center', padding: '38px 20px' }}>
               <div style={{ width: 56, height: 56, borderRadius: 16, display: 'grid', placeItems: 'center', background: 'var(--accent)', color: '#fff' }}><Icon name="mail" size={26} /></div>
               <div>
-                <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)' }}>Bienvenue dans Comet</div>
+                <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)' }}>Bienvenue dans Crymios</div>
                 <div style={{ fontSize: 13, marginTop: 4, maxWidth: 320 }}>Votre messagerie et l'espace de votre équipe, chiffrés de bout en bout. Pour démarrer&nbsp;:</div>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
@@ -326,7 +561,7 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
             <div className="empty">{query ? 'Aucun message ne correspond à votre recherche.' : 'Aucun message ici.'}</div>
           )
         )}
-        {items.map((m) => (
+        {affiches.map((m) => (
           <div key={m.itemId} className={`msg-row ${!m.isRead ? 'unread' : ''} ${selected === m.itemId ? 'active' : ''}`} onClick={() => openItem(m)}>
             <Avatar name={m.peopleLabel} color={m.from?.avatarColor} size={40} />
             <div className="body">
@@ -363,12 +598,16 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
                 <div className="meta">
                   <div className="n" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                     {detail.from?.displayName}
-                    {detail.isEncrypted && <span className="verified" title="Chiffré de bout en bout (RSA-OAEP + AES-GCM). Envoyé par un compte interne sur session authentifiée — le message n'est PAS signé cryptographiquement (pas d'authentification d'expéditeur)."><Icon name="badge" size={13} /> Chiffré</span>}
+                    {detail.isEncrypted && <span className="verified" title={detail.signature?.niveau === 'signe' ? 'Chiffré de bout en bout et signé par son auteur.' : 'Chiffré de bout en bout. Ce message n’est pas signé par son auteur : la ligne « De » est celle qu’affirme le serveur.'}><Icon name="badge" size={13} /> Chiffré</span>}
+                    {detail.isEncrypted && detail.signature?.niveau !== 'non-signe' && detail.signature?.niveau && ['signe', 'non-confirme'].includes(detail.signature.niveau) && <SignatureAuteur signature={detail.signature} expediteur={detail.from} />}
                   </div>
                   <div className="e">{detail.from?.email}</div>
                 </div>
                 <div className="d">{fmtDate(detail.sentAt)}</div>
               </div>
+              {detail.isEncrypted && detail.signature && !['signe', 'non-confirme', 'non-signe'].includes(detail.signature.niveau) && (
+                <SignatureAuteur signature={detail.signature} expediteur={detail.from} onAccepte={() => { decCache.delete(detail.messageId); openItem({ itemId: detail.itemId }); }} />
+              )}
               <VerificationFederee personne={detail.from} />
               {(detail.to.length > 0 || detail.cc.length > 0) && (
                 <div style={{ marginTop: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -388,15 +627,29 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
               ) : (
                 <>
                   <button className="btn subtle" onClick={reply}><Icon name="reply" size={16} /> Répondre</button>
-                  {folder === 'snoozed'
+                  {detail.local ? null : folder === 'snoozed'
                     ? <button className="icon-btn" onClick={() => doSnooze(detail.itemId, null)}><Icon name="inbox" size={16} /> Remettre en boîte</button>
                     : <button className="icon-btn" onClick={() => setSnoozeOpen((v) => !v)}><Icon name="clock" size={16} /> Reporter</button>}
                   {folder !== 'archive' && <button className="icon-btn" onClick={() => move(detail.itemId, 'archive')}><Icon name="archive" size={16} /> Archiver</button>}
+                  {folder !== 'sent' && folder !== 'drafts' && (
+                    <button className="icon-btn" onClick={() => { setMoveOpen((v) => !v); setSnoozeOpen(false); }}><Icon name="flag" size={16} /> Classer</button>
+                  )}
                   <button className="icon-btn" onClick={() => remove(detail.itemId)}><Icon name="trash" size={16} /> Supprimer</button>
                   <button className="icon-btn" onClick={() => markUnread(detail.itemId)}><Icon name="mail" size={16} /> Marquer non lu</button>
                 </>
               )}
             </div>
+            {moveOpen && (
+              <div className="snooze-row">
+                <span className="setting-desc" style={{ margin: 0 }}>Classer dans :</span>
+                {moveTargets.map((t) => (
+                  <button key={t.folder} className="btn ghost" onClick={() => move(detail.itemId, t.folder)}>
+                    {t.color && <span className="cat-dot" style={{ background: t.color }} />}{t.name}
+                  </button>
+                ))}
+                {categories.length === 0 && <span className="setting-desc" style={{ margin: 0 }}>Créez des catégories dans Paramètres → Tri et catégories.</span>}
+              </div>
+            )}
             {snoozeOpen && folder !== 'snoozed' && (
               <div className="snooze-row">
                 <span className="setting-desc" style={{ margin: 0 }}>Reporter à :</span>
@@ -451,6 +704,13 @@ export default function Mail({ query, reloadKey, counts, openCompose, onChanged,
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {detail.local && (
+              <div className="eph-banner">
+                <Icon name="download" size={14} />
+                Gardé sur ce PC (remise directe) : le serveur n’en a plus de copie, et vos autres appareils ne l’affichent pas.
               </div>
             )}
 

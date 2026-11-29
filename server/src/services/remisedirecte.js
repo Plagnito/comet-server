@@ -1,4 +1,5 @@
 import { db } from '../db.js';
+import { noterOubli } from './box.js';
 
 /**
  * REMISE DIRECTE — le serveur oublie un message dès que les appareils l'ont.
@@ -112,18 +113,26 @@ export function purgerCeQuiPeutLEtre(userId = null) {
 
   // Un item est mûr quand il ne reste aucun accusé attendu d'un appareil ENCORE actif,
   // ou quand il attend depuis plus longtemps que le délai d'abandon.
+  //
+  // ⚠️ Dans les deux cas, il faut qu'AU MOINS UN appareil l'ait confirmé. Sans cette
+  // condition, un message que personne n'a jamais reçu — l'unique appareil resté éteint
+  // un mois, ou incapable de le garder — était effacé au bout du délai : perdu pour de
+  // bon, sans copie nulle part. Ce que personne n'a, le serveur le garde, exactement
+  // comme sans l'option ; la boîte n'est pas figée pour autant, puisque tout ce qu'un
+  // appareil a confirmé continue de partir.
   const murs = db.prepare(
     `SELECT r.item_id AS itemId, r.user_id AS userId
        FROM remises r
        JOIN appareils a ON a.id = r.appareil_id
       WHERE 1 = 1 ${filtre}
       GROUP BY r.item_id
-     HAVING SUM(CASE
-                  WHEN r.recu_a IS NOT NULL THEN 0
-                  WHEN a.vu_a < datetime('now', '-' || ? || ' days') THEN 0
-                  ELSE 1
-                END) = 0
-         OR MIN(r.cree_a) < datetime('now', '-' || ? || ' days')`,
+     HAVING SUM(CASE WHEN r.recu_a IS NOT NULL THEN 1 ELSE 0 END) > 0
+        AND (SUM(CASE
+                   WHEN r.recu_a IS NOT NULL THEN 0
+                   WHEN a.vu_a < datetime('now', '-' || ? || ' days') THEN 0
+                   ELSE 1
+                 END) = 0
+             OR MIN(r.cree_a) < datetime('now', '-' || ? || ' days'))`,
   ).all(...params);
 
   let n = 0;
@@ -148,6 +157,9 @@ function effacerItem(userId, itemId) {
 
   db.exec('BEGIN');
   try {
+    // La box du compte, s'il en a une, a ce message : la suppression qui suit ne doit
+    // pas lui être relayée comme si l'utilisateur l'avait jeté (voir services/box.js).
+    noterOubli(userId, itemId);
     db.prepare('DELETE FROM remises WHERE item_id = ?').run(itemId);
     db.prepare('DELETE FROM mail_items WHERE id = ?').run(itemId);
     db.prepare('DELETE FROM message_keys WHERE message_id = ? AND user_id = ?').run(item.message_id, userId);

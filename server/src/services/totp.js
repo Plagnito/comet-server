@@ -50,7 +50,7 @@ export function verifyTotp(secretBase32, token, window = 1) {
   return false;
 }
 
-export function otpauthUri(secretBase32, label, issuer = 'Comet') {
+export function otpauthUri(secretBase32, label, issuer = 'Crymios') {
   const l = encodeURIComponent(`${issuer}:${label}`);
   return `otpauth://totp/${l}?secret=${secretBase32}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }

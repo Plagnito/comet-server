@@ -25,7 +25,9 @@ describe('Inscription ouverte', () => {
       .send({ email, displayName: 'Nouveau Venu', password, bootstrapToken: process.env.COMET_BOOTSTRAP_TOKEN, publicKey: 'cle-publique', encPrivateKey: '{"salt":"s","iv":"i","data":"d"}' });
     expect(r.status).toBe(201);
     expect(r.body.token).toBeTruthy();
-    expect(r.body.user.email).toBe(email);
+    // Saisie en @comet.mail : depuis le renommage en Crymios, une création s'écrit en @crymios.mail
+    // (les deux domaines sont équivalents, test/domaines-maison.test.js).
+    expect(r.body.user.email).toBe(email.replace('@comet.mail', '@crymios.mail'));
     expect(r.body.encPrivateKey).toBe('{"salt":"s","iv":"i","data":"d"}');
     // Serveur sans administrateur : le premier compte le devient.
     expect(r.body.user.isAdmin).toBe(true);

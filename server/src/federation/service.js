@@ -12,11 +12,14 @@ import { deliverMessage } from '../services/mail.js';
 import {
   domaineLocal, federationActive, decouper, adresseFederee, DOMAINE_INTERNE, LIMITES, estDomaineDistant,
 } from './config.js';
-import { ErreurFederation, appelSigne, etablir, rotationsConnues } from './pairs.js';
+import { ErreurFederation, appelSigne, etablir, rotationsConnues, pair } from './pairs.js';
+import { ErreurReseau } from './reseau.js';
 import { signerAvecIdentite, identite } from './identite.js';
-import { texteCle, verifier, empreinte } from './signature.js';
+import { texteCle, texteCle2, verifier, empreinte } from './signature.js';
+import { cleSignatureValide, verifierCertificat } from '../services/signature-auteur.js';
 import './schema.js';
 
+import { DOMAINES_MAISON } from '../util/domaines.js';
 // ── Comptes ─────────────────────────────────────────────────────────────────
 
 // Compte LOCAL désigné par une adresse de notre domaine : l'adresse exacte d'abord (un
@@ -25,7 +28,10 @@ export function compteLocal(adresse) {
   const p = decouper(adresse);
   if (!p || p.domaine !== domaineLocal()) return null;
   const sql = 'SELECT * FROM users WHERE email = ? AND distant_domaine IS NULL AND is_system = 0 AND is_box = 0';
-  return db.prepare(sql).get(p.adresse) || db.prepare(sql).get(`${p.local}@${DOMAINE_INTERNE}`) || null;
+  if (db.prepare(sql).get(p.adresse)) return db.prepare(sql).get(p.adresse);
+  // Sinon le compte sous l'un des domaines maison (@crymios.mail ou @comet.mail, équivalents).
+  for (const d of DOMAINES_MAISON) { const u = db.prepare(sql).get(`${p.local}@${d}`); if (u) return u; }
+  return null;
 }
 
 // Adresse fédérée d'un compte local, ou null s'il n'en a pas (ou si elle désigne un autre
@@ -43,7 +49,18 @@ const COULEURS = ['#4f46e5', '#db2777', '#0d9488', '#ea580c', '#7c3aed', '#2563e
 // Correspondant distant (ligne `users` sans connexion possible). Mémorise sa clé ; si elle
 // change, on garde la nouvelle (signée par son serveur) et on DATE le changement pour que
 // le client avertisse — comme un « numéro de sécurité modifié ».
-export function correspondant(adresse, { nom = null, cle = null } = {}) {
+// Certificat de la clé de chiffrement d'un correspondant distant (docs/confidentialite-persistante.md
+// §2), retenu pour /users/keys (poste Windows) : vérifié contre les clés ENREGISTRÉES, sinon
+// effacé. `undefined` : l'appelant n'en sait rien → inchangé (et le déclencheur
+// certificat_suit_les_cles l'efface de toute façon si une clé a changé).
+function poserCertificat(id, certificat) {
+  if (certificat === undefined) return;
+  const u = db.prepare('SELECT public_key, sign_public_key, cert_cle_chiffrement FROM users WHERE id = ?').get(id);
+  const neuf = certificat && verifierCertificat(u.sign_public_key, u.public_key, certificat) ? certificat : null;
+  if (neuf !== u.cert_cle_chiffrement) db.prepare('UPDATE users SET cert_cle_chiffrement = ? WHERE id = ?').run(neuf, id);
+}
+
+export function correspondant(adresse, { nom = null, cle = null, cleSignature, certificat } = {}) {
   const p = decouper(adresse);
   if (!p) throw new ErreurFederation('Adresse invalide.', 'adresse');
   let u = db.prepare('SELECT * FROM users WHERE email = ?').get(p.adresse);
@@ -56,6 +73,8 @@ export function correspondant(adresse, { nom = null, cle = null } = {}) {
     const id = db.prepare(
       "INSERT INTO users (email, display_name, password_hash, avatar_color, public_key, listed, distant_domaine, password_set) VALUES (?, ?, '!', ?, ?, 0, ?, 0)",
     ).run(p.adresse, nomPropre || p.adresse, couleur, cle, p.domaine).lastInsertRowid;
+    if (cleSignature && cleSignatureValide(cleSignature)) db.prepare('UPDATE users SET sign_public_key = ? WHERE id = ?').run(cleSignature, id);
+    poserCertificat(id, certificat);
     return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   }
   if (cle && u.public_key && cle !== u.public_key) {
@@ -63,7 +82,18 @@ export function correspondant(adresse, { nom = null, cle = null } = {}) {
   } else if (cle && !u.public_key) {
     db.prepare('UPDATE users SET public_key = ? WHERE id = ?').run(cle, u.id);
   }
+  // Clé de signature (attestée v2, ou annoncée par le serveur expéditeur). `undefined` :
+  // l'appelant n'en sait rien (serveur ancien) → on garde ce qu'on a. Une clé qui CHANGE
+  // est datée comme une clé de chiffrement qui change : l'appareil avertit.
+  if (cleSignature !== undefined) {
+    const avant = db.prepare('SELECT sign_public_key FROM users WHERE id = ?').get(u.id).sign_public_key;
+    const neuve = cleSignature && cleSignatureValide(cleSignature) ? cleSignature : null;
+    if (neuve && neuve !== avant) {
+      db.prepare(avant ? "UPDATE users SET sign_public_key = ?, cle_changee_le = datetime('now') WHERE id = ?" : 'UPDATE users SET sign_public_key = ? WHERE id = ?').run(neuve, u.id);
+    }
+  }
   if (nomPropre && nomPropre !== u.display_name) db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(nomPropre, u.id);
+  poserCertificat(u.id, certificat);
   return db.prepare('SELECT * FROM users WHERE id = ?').get(u.id);
 }
 
@@ -83,7 +113,15 @@ export function servirCles(adresses) {
     const u = compteLocal(p.adresse);
     if (!u || !u.public_key) { cles[p.adresse] = null; continue; }
     const enr = { adresse: p.adresse, cle: u.public_key, date };
-    cles[p.adresse] = { ...enr, nom: u.display_name, signature: signerAvecIdentite(texteCle(enr)) };
+    const cleSignature = u.sign_public_key || '';
+    cles[p.adresse] = {
+      ...enr, nom: u.display_name, signature: signerAvecIdentite(texteCle(enr)),
+      cleSignature, signature2: signerAvecIdentite(texteCle2({ ...enr, cleSignature })),
+      // Certificat de la clé de chiffrement (docs/confidentialite-persistante.md §2) : signé
+      // par l'IDENTITÉ du compte, pas par ce serveur — il n'a donc pas à entrer dans
+      // l'attestation. Un relais peut le retirer, pas le forger.
+      certificat: (cleSignature && u.cert_cle_chiffrement) || '',
+    };
   }
   return { cles };
 }
@@ -110,6 +148,9 @@ export async function resoudreDistants(adresses) {
     try {
       let serveur = await etablir(domaine);
       const { statut, json } = await appelSigne(domaine, '/v1/cles', { adresses: liste });
+      // Une erreur 5xx est une panne, pas une réponse : derrière un tunnel ou un proxy, un
+      // serveur éteint ne refuse pas la connexion, il répond 502/530.
+      if (statut >= 500) throw new ErreurFederation(`Serveur ${domaine} injoignable (${statut}).`, 'injoignable', 502);
       if (statut !== 200 || !json || typeof json.cles !== 'object') throw new ErreurFederation(json?.error || `Réponse ${statut} de ${domaine}.`, 'reponse', 502);
       const atteste = (enr) => verifier(serveur.cle, texteCle(enr), enr.signature);
       // Une signature qui ne colle pas à la clé mémorisée : peut-être une rotation chez lui.
@@ -122,7 +163,24 @@ export async function resoudreDistants(adresses) {
         if (enr.adresse !== adresse || !atteste(enr)) {
           res.erreurs.push({ adresse, raison: `Clé de ${adresse} mal signée par ${domaine}.` }); continue;
         }
-        const u = correspondant(adresse, { nom: enr.nom, cle: enr.cle });
+        // Attestation v2 (clé de signature) : prise seulement si elle aussi est signée par
+        // son serveur. Absente (serveur ancien) : on n'en déduit rien.
+        const v2 = typeof enr.signature2 === 'string' && typeof enr.cleSignature === 'string'
+          && verifier(serveur.cle, texteCle2(enr), enr.signature2);
+        // Certificat : ne vaut que rattaché à une clé de signature attestée (v2). Présent
+        // mais faux, c'est que le serveur distant présente une clé de chiffrement que
+        // l'identité de la personne n'a pas signée : on ne la retient pas, on n'envoie pas.
+        const certificat = v2 && enr.cleSignature && typeof enr.certificat === 'string' && enr.certificat ? enr.certificat : null;
+        if (certificat && !verifierCertificat(enr.cleSignature, enr.cle, certificat)) {
+          res.erreurs.push({ adresse, raison: `La clé de chiffrement de ${adresse} présentée par ${domaine} n'est pas signée par son identité. Envoi bloqué.` }); continue;
+        }
+        const u = correspondant(adresse, { nom: enr.nom, cle: enr.cle, ...(v2 ? { cleSignature: enr.cleSignature || null, certificat } : {}) });
+        const enregistrement = {
+          adresse: enr.adresse, cle: enr.cle, date: enr.date, signature: enr.signature,
+          ...(v2 ? { cleSignature: enr.cleSignature, signature2: enr.signature2 } : {}),
+          ...(certificat ? { certificat } : {}),
+        };
+        retenirAttestation(adresse, domaine, enregistrement);
         res.trouves.push({
           email: adresse, publicKey: enr.cle, online: false,
           federe: {
@@ -133,17 +191,69 @@ export async function resoudreDistants(adresses) {
             // le chemin jusqu'à la clé actuelle (autrefois, seule la rotation du jour de la
             // découverte partait, puis plus rien : l'appareil restait bloqué).
             serveur: { cle: serveur.cle, empreinte: empreinte(serveur.cle), rotation: serveur.rotation || null, rotations: rotationsConnues(domaine) },
-            enregistrement: { adresse: enr.adresse, cle: enr.cle, date: enr.date, signature: enr.signature },
+            enregistrement,
             cleChangeeLe: u.cle_changee_le || null,
           },
         });
       }
     } catch (e) {
       if (e instanceof ErreurFederation && e.code === 'absent') res.inconnus.push(...liste);
-      else for (const adresse of liste) res.erreurs.push({ adresse, raison: e.message });
+      else {
+        for (const adresse of liste) {
+          const secours = estInjoignable(e) ? depuisAttestation(adresse, domaine) : null;
+          if (secours) res.trouves.push(secours);
+          else res.erreurs.push({ adresse, raison: e.message });
+        }
+      }
     }
   }));
   return res;
+}
+
+// ── Serveur d'un correspondant injoignable ───────────────────────────────────
+// Panne réseau ou 5xx seulement. Un refus (4xx), une clé de serveur changée sans preuve,
+// un blocage, une adresse interdite ne sont PAS des pannes : on n'y répond jamais par une
+// clé de secours.
+function estInjoignable(e) {
+  if (e instanceof ErreurReseau) return ['reseau', 'delai'].includes(e.code);
+  return e instanceof ErreurFederation && e.code === 'injoignable';
+}
+
+function retenirAttestation(adresse, domaine, enregistrement) {
+  db.prepare(`INSERT INTO federation_attestations (adresse, domaine, enregistrement, recue_le) VALUES (?, ?, ?, ?)
+    ON CONFLICT(adresse) DO UPDATE SET domaine = excluded.domaine, enregistrement = excluded.enregistrement, recue_le = excluded.recue_le`)
+    .run(adresse, domaine, JSON.stringify(enregistrement), Date.now());
+}
+
+/**
+ * Le destinataire tel qu'on l'a vu attesté la dernière fois, si c'est encore crédible :
+ * attestation de moins de LIMITES.attestationSecours, serveur toujours « actif » chez nous,
+ * signature toujours valide sous la clé de serveur que nous tenons (une rotation acceptée
+ * depuis la rend caduque), clé identique à celle du correspondant retenu. Sinon null :
+ * l'envoi est refusé comme avant.
+ */
+export function depuisAttestation(adresse, domaine) {
+  const a = db.prepare('SELECT * FROM federation_attestations WHERE adresse = ? AND domaine = ?').get(adresse, domaine);
+  if (!a || Date.now() - a.recue_le > LIMITES.attestationSecours) return null;
+  const p = pair(domaine);
+  if (!p || p.etat !== 'actif') return null;
+  let enr;
+  try { enr = JSON.parse(a.enregistrement); } catch { return null; }
+  if (enr.adresse !== adresse || !verifier(p.cle, texteCle(enr), enr.signature)) return null;
+  const u = db.prepare('SELECT * FROM users WHERE email = ? AND distant_domaine = ?').get(adresse, domaine);
+  if (!u || u.public_key !== enr.cle) return null;
+  return {
+    email: adresse, publicKey: enr.cle, online: false,
+    federe: {
+      domaine,
+      nom: u.display_name,
+      serveur: { cle: p.cle, empreinte: empreinte(p.cle), rotation: null, rotations: rotationsConnues(domaine) },
+      enregistrement: enr,
+      cleChangeeLe: u.cle_changee_le || null,
+      // L'appareil le dit à l'utilisateur : le message attendra le retour de ce serveur.
+      injoignable: { attesteeLe: new Date(a.recue_le).toISOString(), essaisPendantHeures: Math.round(LIMITES.essaisPendant / 3600_000) },
+    },
+  };
 }
 
 // ── Envoi : mise en file ────────────────────────────────────────────────────
@@ -155,7 +265,7 @@ export function controlerEnvoi({ expediteur, ids, encrypted, cles = {}, programm
   if (!distants.length) return [];
   if (!federationActive()) throw new ErreurFederation('La fédération n\'est pas active sur ce serveur.', 'inactive', 400);
   if (!adresseDe(expediteur)) throw new ErreurFederation('Votre compte n\'a pas d\'adresse joignable depuis les autres serveurs.', 'sans_adresse', 400);
-  if (!encrypted) throw new ErreurFederation('Le courrier vers un autre serveur Comet est toujours chiffré.', 'non_chiffre', 400);
+  if (!encrypted) throw new ErreurFederation('Le courrier vers un autre serveur Crymios est toujours chiffré.', 'non_chiffre', 400);
   if (programme || ephemere) throw new ErreurFederation('Envoi programmé et messages éphémères ne sont pas encore possibles vers un autre serveur.', 'option', 400);
   const parEmail = new Map(Object.entries(cles).map(([e, k]) => [String(e).toLowerCase(), k]));
   for (const id of distants) {
@@ -202,7 +312,7 @@ export function planifierEnvoi(messageId, expediteur) {
       v: 1,
       id: ext,
       enReponseA: parent?.ext_message_id || null,
-      de: { adresse: adresseDe(expediteur), nom: expediteur.display_name, cle: expediteur.public_key },
+      de: { adresse: adresseDe(expediteur), nom: expediteur.display_name, cle: expediteur.public_key, ...(expediteur.sign_public_key ? { cleSignature: expediteur.sign_public_key } : {}) },
       a, cc,
       envoyeLe: new Date().toISOString(),
       chiffre: { ciphertext: m.ciphertext, iv: m.iv },
@@ -318,7 +428,7 @@ export function recevoirLivraison(emetteur, c) {
   if (deja) return { acceptes: acceptes.map((x) => x.adresse), refuses, deja: true };
   if (!acceptes.length) return { acceptes: [], refuses };
 
-  const exp = correspondant(pDe.adresse, { nom: de.nom, cle: de.cle });
+  const exp = correspondant(pDe.adresse, { nom: de.nom, cle: de.cle, ...(typeof de.cleSignature === 'string' ? { cleSignature: de.cleSignature } : {}) });
   let threadId = randomUUID(); let parentId = null;
   if (chaine(c.enReponseA, 200)) {
     const parent = db.prepare('SELECT id, thread_id FROM messages WHERE ext_message_id = ?').get(c.enReponseA);

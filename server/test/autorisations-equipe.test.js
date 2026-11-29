@@ -37,9 +37,10 @@ function courrier(de, a) {
 }
 
 function ouvrir(token) {
-  // Comme le client : connexion sans jeton dans l'adresse, jeton dans le premier message.
+  // Comme le client web : connexion sans jeton dans l'adresse, jeton dans le premier message,
+  // et `p2p` (il sait recevoir une pièce jointe en pair-à-pair, cf. pieces-jointes-pair-a-pair).
   const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws`); sockets.add(ws);
-  ws.once('open', () => ws.send(JSON.stringify({ type: 'auth', token })));
+  ws.once('open', () => ws.send(JSON.stringify({ type: 'auth', token, p2p: true })));
   ws.recus = [];
   ws.on('message', (d) => { try { ws.recus.push(JSON.parse(d)); } catch { /* */ } });
   return ws;
