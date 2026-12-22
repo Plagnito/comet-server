@@ -48,6 +48,7 @@ export function publicUser(u) {
     avatarColor: u.avatar_color,
     isSystem: !!u.is_system,
     publicKey: u.public_key || null,
+    pqPublicKey: u.pq_public_key || null,
     twoFactorEnabled: !!u.totp_enabled,
     signature: u.signature || '',
     away: { enabled: !!u.away_enabled, message: u.away_message || '', until: u.away_until || null },

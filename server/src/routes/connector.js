@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { db, SYSTEM_EMAIL } from '../db.js';
+import { db, SYSTEM_EMAIL, contenu } from '../db.js';
 import { authRequired } from '../auth.js';
 import { deliverMessage } from '../services/mail.js';
 import { notifyUser } from '../ws.js';
@@ -39,7 +39,7 @@ router.get('/export', connectorAuth('export'), (req, res) => {
   res.json({
     generatedAt: new Date().toISOString(),
     users: all('SELECT id, email, display_name AS displayName, public_key AS publicKey, is_admin AS isAdmin, created_at AS createdAt FROM users'),
-    messages: all('SELECT id, thread_id, sender_id, subject, body, ciphertext, iv, sent_at FROM messages'),
+    messages: all(`SELECT id, thread_id, sender_id, subject, ${contenu('m', 'body', { strict: true })} AS body, ${contenu('m', 'ciphertext', { strict: true })} AS ciphertext, iv, sent_at FROM messages m`),
     recipients: all('SELECT message_id, user_id, kind FROM recipients'),
     messageKeys: all('SELECT message_id, user_id, enc_key FROM message_keys'),
     mailItems: all('SELECT user_id, message_id, folder, is_read, is_starred FROM mail_items'),
@@ -75,8 +75,8 @@ router.post('/process', connectorAuth('visio'), (req, res) => {
       try {
         if (sys) deliverMessage({
           senderId: sys.id, to: [...recipients], copyToSender: false,
-          subject: `Salle de conférence : ${e.title}`,
-          body: `La salle de conférence pour « ${e.title} » est prête.\n\nOuvrez l'onglet Conférence et rejoignez le salon : ${room}\n\n— Connecteur Crymios`,
+          subject: e.chiffre ? 'Salle de conférence prête' : `Salle de conférence : ${e.title}`,
+          body: `La salle de conférence pour ${e.chiffre ? 'votre réunion' : `« ${e.title} »`} est prête.\n\nOuvrez l'onglet Conférence et rejoignez le salon : ${room}\n\n— Connecteur Crymios`,
         });
         announced++;
       } catch { /* ignore */ }

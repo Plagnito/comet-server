@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { createWebSeedTorrentFromFile } from '../services/torrent.js';
-import { blobPath, torrentPath, validTransferId, UPLOAD_LIMITS, reserveTransfer, completeTransfer, releaseTransfer, storageError } from '../services/attachment-storage.js';
+import { blobPath, torrentPath, validTransferId, UPLOAD_LIMITS, reserveTransfer, completeTransfer, releaseTransfer, storageError, touchTransfer } from '../services/attachment-storage.js';
 
 import { adresseEnregistree } from '../services/address-reservation.js';
 import { baseUrl } from '../util/adresse-publique.js';
@@ -85,7 +85,7 @@ function liberer(transferId) {
 // Sert un blob depuis le disque en STREAM, avec support des requêtes Range (206).
 // Range = trafic pièce-à-pièce (torrent) → jamais compté. Réponse 200 complète =
 // téléchargement direct → nom de fichier + comptage (si `count`).
-function streamBlob(req, res, { path, filename, mimetype, count, transferId }) {
+export function streamBlob(req, res, { path, filename, mimetype, count, transferId }) {
   const total = statSync(path).size;
   res.setHeader('Content-Type', mimetype || 'application/octet-stream');
   res.setHeader('Accept-Ranges', 'bytes');
@@ -110,16 +110,20 @@ function streamBlob(req, res, { path, filename, mimetype, count, transferId }) {
     return createReadStream(path, { start, end }).pipe(res);
   }
 
+  // Plafond atteint, téléchargements en cours compris : même réponse qu'un transfert purgé.
+  if (count && transferId && !placeLibre(transferId)) { res.removeHeader('Content-Disposition'); return res.status(404).json({ error: 'Indisponible' }); }
+  const fichier = createReadStream(path);
   if (count && transferId) {
-    // Plafond atteint, téléchargements en cours compris : même réponse qu'un transfert purgé.
-    if (!placeLibre(transferId)) { res.removeHeader('Content-Disposition'); return res.status(404).json({ error: 'Indisponible' }); }
     reserver(transferId);
     // La réservation est rendue à la fermeture ; elle ne devient un téléchargement compté que
-    // si la réponse a été écrite en entier (un téléchargement interrompu ne consomme rien).
-    res.on('close', () => { liberer(transferId); if (res.writableFinished) countDownload(transferId); });
+    // si tout le fichier est parti (un téléchargement interrompu ne consomme rien). On compte les
+    // octets : `writableFinished` peut être encore faux quand un client qui a tout reçu raccroche.
+    let partis = 0;
+    fichier.on('data', (morceau) => { partis += morceau.length; });
+    res.on('close', () => { liberer(transferId); if (res.writableFinished || partis === total) countDownload(transferId); });
   }
   res.setHeader('Content-Length', total); // Content-Disposition déjà posé plus haut (206 comprise)
-  createReadStream(path).pipe(res);
+  fichier.pipe(res);
 }
 
 // Purge des transferts volumineux expirés (rétention). Appelée périodiquement.
@@ -140,9 +144,9 @@ function emailToId(raw) {
 
 // Les deux flux partagent l'admission, les réservations et le même espace disque.
 // Même un client chunked sans taille annoncée ne peut contourner la borne réelle.
-async function receiveUpload(req, res, transferId, maxBytes, prepare) {
-  const finalPath = blobPath(transferId);
-  const partPath = `${finalPath}.part`;
+export async function receiveUpload(req, res, transferId, maxBytes, prepare) {
+  // Le chemin dépend du volume choisi à la réservation : il n'est connu qu'après.
+  let finalPath; let partPath;
   let reserved = false; let partOwned = false; let finalOwned = false; let torrentOwned = false;
   let transaction = false; let committed = false; let size = 0;
   const controller = new AbortController();
@@ -158,6 +162,7 @@ async function receiveUpload(req, res, transferId, maxBytes, prepare) {
     const budget = announced === undefined ? maxBytes : Number(announced);
     if (budget > maxBytes) throw storageError(413, 'Fichier trop volumineux');
     reserveTransfer(transferId, req.user.id, budget); reserved = true;
+    finalPath = blobPath(transferId); partPath = `${finalPath}.part`;
     counter = new Transform({ transform(chunk, encoding, callback) {
       size += chunk.length;
       callback(size > maxBytes || size > budget ? storageError(413, 'Fichier trop volumineux') : null, chunk);
@@ -302,6 +307,7 @@ router.get('/:transferId/webseed', (req, res) => {
   if (!existsSync(torrentPath(id))) return res.status(404).json({ error: 'Indisponible' });
   const bp = blobPath(id);
   if (!existsSync(bp)) return res.status(404).json({ error: 'Blob manquant' });
+  touchTransfer(id);
   streamBlob(req, res, { path: bp, filename: meta?.filename, mimetype: meta?.mimetype, count: true, transferId: id });
 });
 
@@ -313,6 +319,7 @@ router.get('/:transferId', authRequired, (req, res) => {
   if (large) {
     const bp = blobPath(req.params.transferId);
     if (!existsSync(bp)) return res.status(404).json({ error: 'Fichier indisponible' });
+    touchTransfer(req.params.transferId);
     return streamBlob(req, res, { path: bp, filename: large.filename, mimetype: large.mimetype, count: true, transferId: req.params.transferId });
   }
 

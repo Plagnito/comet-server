@@ -1,0 +1,107 @@
+/* Pipelines, conférence, agent IA, file d’envoi. */
+/* ---------- Pipelines ---------- */
+.pipe-tabs { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+.pill { padding: 6px 14px; border: 1px solid var(--border); background: var(--surface); border-radius: 20px; font-size: 13px; font-weight: 600; color: var(--text-2); cursor: pointer; }
+.pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pipe-board { display: flex; gap: 14px; overflow-x: auto; padding: 4px 2px 12px; align-items: flex-start; }
+.pipe-col { flex: 0 0 270px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; }
+.pipe-col-head { display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; font-weight: 600; font-size: 13.5px; border-bottom: 1px solid var(--border); }
+.pipe-col-head .count { background: var(--surface-3); color: var(--muted); border-radius: 10px; padding: 0 8px; font-size: 12px; }
+.pipe-col-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 24px; }
+.pipe-card { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 12px; box-shadow: var(--shadow-sm); }
+.pc-title { font-weight: 600; font-size: 13.5px; }
+.pc-desc { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+.pc-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
+.pc-resp { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.pc-resp.muted { color: var(--muted); font-style: italic; }
+.pc-actions { display: inline-flex; gap: 2px; }
+.icon-btn.sm { padding: 4px; min-width: 0; }
+.pipe-add { margin: 0 10px 10px; padding: 7px; border: 1px dashed var(--border); background: transparent; border-radius: 8px; color: var(--muted); font-size: 12.5px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px; }
+.pipe-add:hover { border-color: var(--accent); color: var(--accent); }
+
+/* Pipelines v2 : flux de blocs reliés par des flèches + progression */
+.pipe-progress-wrap { display: flex; align-items: center; gap: 12px; margin: 2px 2px 14px; }
+.pipe-progress { flex: 1; height: 8px; background: var(--surface-3); border-radius: 99px; overflow: hidden; max-width: 480px; }
+.pipe-progress-bar { height: 100%; background: linear-gradient(90deg, var(--accent), #7c3aed); border-radius: 99px; transition: width .3s ease; }
+.pipe-progress-label { font-size: 12.5px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.pipe-flow { display: flex; align-items: stretch; overflow-x: auto; padding: 4px 2px 14px; }
+.pipe-node { flex: 0 0 264px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; display: flex; flex-direction: column; box-shadow: var(--shadow-sm); }
+.pipe-node.final { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.pipe-node-head { display: flex; align-items: center; gap: 8px; padding: 11px 13px; font-weight: 600; font-size: 13.5px; border-bottom: 1px solid var(--border); }
+.pipe-node-idx { width: 20px; height: 20px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; }
+.pipe-node.final .pipe-node-idx { background: var(--accent); color: #fff; }
+.pipe-node-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipe-node-count { background: var(--surface-3); color: var(--muted); border-radius: 10px; padding: 0 8px; font-size: 12px; }
+.pipe-node-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 40px; flex: 1; }
+.pipe-node-empty { color: var(--muted); font-size: 12px; font-style: italic; text-align: center; padding: 10px 0; opacity: .7; }
+.pipe-arrow { display: flex; align-items: center; justify-content: center; align-self: center; color: var(--muted); flex: 0 0 34px; }
+.pipe-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; min-height: 44px; }
+.pipe-prev-node { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 11px; font-size: 12.5px; font-weight: 600; }
+.pipe-prev-node.final { border-color: var(--accent); color: var(--accent); }
+.pipe-prev-arrow { color: var(--muted); display: inline-flex; }
+
+/* ---------- Conférence P2P ---------- */
+.conf-lobby { height: 100%; display: grid; place-items: center; padding: 24px; }
+.conf-card { max-width: 470px; text-align: center; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 36px 32px; box-shadow: var(--shadow); }
+.conf-ico { width: 64px; height: 64px; border-radius: 16px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; margin: 0 auto 16px; }
+.conf-card h2 { margin: 0 0 8px; }
+.conf-card p { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin: 0 0 20px; }
+.conf-card form { display: flex; gap: 10px; }
+.conf-card input { flex: 1; padding: 11px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 14px; background: var(--surface-2); outline: none; }
+.conf-card input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.conf-card .btn { white-space: nowrap; }
+.conf-error { margin-top: 14px; color: #e11d48; font-size: 13px; }
+
+.conf { height: 100%; display: flex; flex-direction: column; background: #0b0e14; }
+.conf-bar { padding: 12px 20px; color: #e8eaf0; display: flex; align-items: baseline; gap: 10px; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+.conf-bar .meta { color: #9aa3b2; font-size: 12.5px; }
+.conf-grid { flex: 1; display: grid; gap: 10px; padding: 16px; min-height: 0; }
+.conf-grid.g1 { grid-template-columns: 1fr; }
+.conf-grid.g2, .conf-grid.g3, .conf-grid.g4 { grid-template-columns: repeat(2, 1fr); }
+.conf-grid.g5, .conf-grid.g6 { grid-template-columns: repeat(3, 1fr); }
+.vtile { position: relative; background: #161a24; border-radius: 12px; overflow: hidden; display: grid; place-items: center; min-height: 0; }
+.vtile video { width: 100%; height: 100%; object-fit: cover; }
+.vtile-off { position: absolute; inset: 0; display: grid; place-items: center; color: #5b6473; }
+.vtile-name { position: absolute; left: 10px; bottom: 10px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 12px; padding: 3px 9px; border-radius: 7px; display: flex; align-items: center; gap: 5px; }
+.conf-controls { display: flex; justify-content: center; gap: 14px; padding: 16px; }
+.cc { width: 50px; height: 50px; border-radius: 50%; border: none; background: #232838; color: #e8eaf0; display: grid; place-items: center; cursor: pointer; transition: background .15s; }
+.cc:hover { background: #2c3346; }
+.cc.danger { background: #fff; color: #0b0e14; }
+.cc.leave { background: #e11d48; color: #fff; }
+.cc.leave:hover { background: #c2143b; }
+.cc.on { background: var(--accent); color: #fff; }
+
+/* Conférence v2 : corps + panneau hôte + exclusion + page invité */
+.conf-lobby { overflow-y: auto; }
+.conf-body { flex: 1; display: flex; min-height: 0; }
+.conf-body .conf-grid { flex: 1; }
+.vtile-wrap { position: relative; display: flex; min-height: 0; }
+.vtile-wrap > .vtile { flex: 1; width: 100%; }
+.vtile-kick { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%; border: none; background: rgba(225, 29, 72, .85); color: #fff; display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity .15s; }
+.vtile-wrap:hover .vtile-kick { opacity: 1; }
+.vtile-host { color: #fbbf24; }
+
+.conf-panel { width: 300px; flex-shrink: 0; background: #11151d; border-left: 1px solid rgba(255, 255, 255, .08); color: #e8eaf0; padding: 16px; overflow-y: auto; }
+.cp-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
+.cp-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; font-size: 13px; }
+.cp-row select { background: #1b2130; color: #e8eaf0; border: 1px solid rgba(255, 255, 255, .12); border-radius: 8px; padding: 5px 8px; }
+.cp-invite { margin-top: 8px; }
+.cp-invite-label { font-size: 12px; color: #9aa3b2; margin-bottom: 5px; }
+.cp-invite-row { display: flex; gap: 6px; }
+.cp-invite-row input { flex: 1; min-width: 0; background: #1b2130; color: #e8eaf0; border: 1px solid rgba(255, 255, 255, .12); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+.cp-hint { font-size: 11.5px; color: #6b7385; margin-top: 6px; }
+.cp-people { display: flex; flex-direction: column; gap: 3px; }
+.cp-person { display: flex; align-items: center; justify-content: space-between; font-size: 13px; padding: 5px 7px; border-radius: 7px; }
+.cp-person:hover { background: rgba(255, 255, 255, .05); }
+
+/* Agent IA dans le chat */
+.chat-msg.bot .bot-ava { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, var(--accent), #7c3aed); }
+.chat-msg.bot .bubble { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); }
+.chat-msg .txt { white-space: pre-wrap; word-break: break-word; }
+.chat-head .agent-ctx input { width: 52px; padding: 2px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); font-size: 12px; }
+
+/* File d'attente d'envoi (hors ligne) */
+.outbox-pill { position: fixed; left: 78px; bottom: 18px; z-index: 1100; display: inline-flex; align-items: center; gap: 7px; background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: var(--shadow-lg); border-radius: 999px; padding: 8px 13px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: border-color .15s, color .15s; }
+.outbox-pill:hover { border-color: var(--accent); color: var(--accent); }
+/* Les deux pastilles peuvent coexister : celle de la box se place au-dessus. */
+.box-pill { bottom: 60px; border-color: var(--warning, #d97706); }

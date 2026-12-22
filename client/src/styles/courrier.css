@@ -1,0 +1,86 @@
+/* Courrier (3 volets), lecture HTML, pièces jointes, quota, coffre. */
+/* ---------- Mail (3 volets) ---------- */
+.mail { height: 100%; display: grid; grid-template-columns: 232px minmax(320px, 400px) 1fr; }
+.folders { border-right: 1px solid var(--border); background: var(--surface-2); padding: 16px 12px; overflow-y: auto; display: flex; flex-direction: column; }
+.folders > * { flex-shrink: 0; }
+.compose-btn { width: 100%; margin-bottom: 18px; }
+.folders-label { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 0 10px 8px; }
+.folder { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 9px; border: none; background: none; width: 100%; font-size: 13.5px; color: var(--text-2); text-align: left; font-weight: 500; margin-bottom: 1px; }
+.folder:hover { background: var(--surface-3); }
+.folder.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.folder .lbl { flex: 1; }
+.folder .count { font-size: 11.5px; color: var(--muted); font-weight: 700; background: var(--surface-3); padding: 1px 7px; border-radius: 9px; }
+.folder.active .count { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+
+.msglist { border-right: 1px solid var(--border); overflow-y: auto; background: var(--surface); }
+.msglist-head { padding: 16px 18px 12px; font-weight: 600; font-size: 14px; position: sticky; top: 0; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; z-index: 1; }
+.msg-row { display: flex; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--border-2); cursor: pointer; position: relative; }
+.msg-row:hover { background: var(--surface-2); }
+.msg-row.active { background: var(--accent-soft); }
+.msg-row.unread::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
+.msg-row .body { flex: 1; min-width: 0; }
+.msg-row .line1 { display: flex; align-items: baseline; gap: 8px; }
+.msg-row .who { font-size: 13.5px; font-weight: 500; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.msg-row.unread .who { color: var(--text); font-weight: 700; }
+.msg-row .date { font-size: 11.5px; color: var(--muted); flex-shrink: 0; }
+.msg-row .subj { font-size: 13px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.msg-row.unread .subj { font-weight: 600; color: var(--text); }
+.msg-row .snip { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-row .star { background: none; border: none; color: var(--border); align-self: center; padding: 2px; display: grid; }
+.msg-row .star:hover { color: var(--star); }
+.msg-row .star.on { color: var(--star); }
+.draft-tag { color: var(--danger); font-weight: 600; }
+
+.reader { overflow-y: auto; background: var(--surface); display: flex; flex-direction: column; }
+.reader-empty { flex: 1; display: grid; place-items: center; color: var(--muted); text-align: center; }
+.reader-empty .big { width: 56px; height: 56px; border-radius: 14px; background: var(--surface-3); display: grid; place-items: center; margin: 0 auto 14px; color: var(--muted); }
+.reader-head { padding: 24px 28px 18px; border-bottom: 1px solid var(--border); }
+.reader-head h2 { margin: 0 0 16px; font-size: 19px; letter-spacing: -.01em; line-height: 1.3; }
+.reader-from { display: flex; align-items: center; gap: 12px; }
+.reader-from .meta { flex: 1; min-width: 0; }
+.reader-from .n { font-weight: 600; font-size: 14px; }
+.reader-from .e { font-size: 12.5px; color: var(--muted); }
+.reader-from .d { font-size: 12px; color: var(--muted); }
+.reader-actions { display: flex; gap: 6px; padding: 12px 28px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.reader-body { padding: 26px 28px; white-space: pre-wrap; line-height: 1.65; font-size: 14px; color: var(--text-2); flex: 1; }
+.reader-body :is(b, strong) { color: var(--text); }
+.thread-item { border-top: 1px solid var(--border-2); padding: 20px 28px; }
+
+/* Lecture d'un courrier écrit en HTML. Le cadre est isolé (bac à sable SANS
+   allow-scripts + politique de sécurité du document) : rien n'en sort tant que le
+   lecteur n'a pas dit oui, cf. src/mailhtml.js. */
+.mail-html-wrap { padding: 6px 24px 22px; flex: 1; }
+.mail-html { display: block; width: 100%; border: 0; background: var(--surface); }
+.remote-banner { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; padding: 9px 12px;
+  flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2);
+  color: var(--text-2); font-size: 12.5px; }
+.remote-banner .txt { flex: 1 1 240px; min-width: 0; }
+.remote-banner > svg { color: var(--muted); flex-shrink: 0; }
+/* Une pièce jointe absente s'affiche quand même, en retrait : la cacher ferait croire à
+   un message qui n'en avait pas, et le lecteur chercherait un fichier qui n'arrivera pas. */
+.att-item.att-absente { opacity: .72; border-style: dashed; }
+
+/* Poids de la boîte, sous les dossiers : le quota doit se voir AVANT de refuser un
+   message, pas au moment où il en refuse un. */
+.quota { margin-top: auto; padding: 12px 4px 4px; border-top: 1px solid var(--border); }
+.quota-tete { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted);
+  font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.quota-tete .quota-pct { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.quota-barre { height: 6px; border-radius: 3px; background: var(--surface-3); margin: 7px 0 5px; overflow: hidden; }
+.quota-barre span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.quota-barre.haut span { background: var(--star); }
+.quota-barre.plein span { background: var(--danger); }
+.quota-txt { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.quota-txt b { color: var(--danger); }
+
+.thread-item .meta { font-size: 12.5px; color: var(--muted); margin-bottom: 9px; }
+.thread-item .meta b { color: var(--text); }
+.thread-body { white-space: pre-wrap; line-height: 1.65; font-size: 14px; color: var(--text-2); }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 20px; padding: 3px 11px 3px 4px; font-size: 12px; color: var(--text-2); }
+.chip .lead { color: var(--muted); margin-left: 2px; }
+.verified { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; color: #16a34a; background: color-mix(in srgb, #16a34a 12%, transparent); padding: 1px 7px 1px 5px; border-radius: 20px; }
+.vault-field { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.vault-field span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Note d'une entrée du coffre. Pas « .cc » : c'est la classe du bouton rond de la visio. */
+.vault-note { font-size: 12.5px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }

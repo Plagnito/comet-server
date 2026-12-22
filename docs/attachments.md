@@ -2,8 +2,11 @@
 
 Both binary upload routes share storage admission and quotas. The default maximum
 upload is 1 GiB (the encrypted fallback also keeps its former 80 MiB ceiling).
-The defaults allow 5 GiB per sender, 20 GiB in total, two active uploads per sender
-and eight in total. An upload has a ten minute absolute deadline. The server checks
+By default the server allows 20 GiB in total, or the sum of the space set for each disk
+in the administration console once every disk has one. A sender may use all of it unless
+a per-account limit is set there or with `COMET_UPLOAD_USER_QUOTA_BYTES`; an environment
+variable takes precedence over the console. Two uploads may be active per sender and
+eight in total. An upload has a ten minute absolute deadline. The server checks
 actual stream bytes; `X-Size` is display metadata, not a storage allowance.
 
 See the `COMET_UPLOAD_*` settings in `server/.env.example`. Values must be finite,

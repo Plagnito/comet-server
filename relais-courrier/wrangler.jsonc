@@ -1,0 +1,14 @@
+{
+  // Relais de courrier personnel Crymios. À installer dans SON compte Cloudflare : voir LISEZMOI.md.
+  "name": "crymios-courrier",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "BOITE", "class_name": "Boite" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Boite"] }],
+  // Les réglages ne sont PAS écrits ici : une valeur de ce fichier remplacerait, à chaque mise à
+  // jour, celle posée sur le site de Cloudflare. CODE_INSTALLATION est un secret (il n'a rien de
+  // confidentiel, mais un secret survit aux mises à jour) ; TAILLE_MAX_MO et PLACE_MAX_MO sont
+  // facultatifs, leurs valeurs par défaut sont dans src/.
+  "keep_vars": true,
+  "observability": { "enabled": false }
+}

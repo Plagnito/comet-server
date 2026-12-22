@@ -6,6 +6,7 @@
 // présentait une AUTRE clé pour serveur-b.fr — sans rotation signée par l'ancienne —
 // l'envoi est refusé : il faudrait soit une rotation légitime, soit une substitution.
 import { verifierEnregistrementCle, verifierEnregistrementCleV2, suivreRotationsServeur } from './crypto.js';
+import { tr } from './i18n.js';
 
 const CLE_SERVEURS = 'comet.fed.serveurs';   // domaine → clé Ed25519 retenue
 const CLE_VERIFIES = 'comet.fed.verifies';   // « adresse|clé » → date de vérification
@@ -25,7 +26,7 @@ export async function verifierDestinatairesFederes(destinataires) {
     const { domaine } = f;
     const cleServeur = f.serveur?.cle;
     if (!cleServeur || !f.enregistrement || f.enregistrement.cle !== r.publicKey || f.enregistrement.adresse !== r.email) {
-      erreurs.push(`${r.email} : attestation de clé incomplète.`); continue;
+      erreurs.push(tr("{email} : attestation de clé incomplète.", { email: r.email })); continue;
     }
     const retenue = serveurs[domaine];
     if (retenue && retenue !== cleServeur) {
@@ -36,25 +37,25 @@ export async function verifierDestinatairesFederes(destinataires) {
       const n = await suivreRotationsServeur(domaine, retenue, cleServeur, etapes);
       if (n > 0) {
         avertissements.push(n > 1
-          ? `Le serveur ${domaine} a changé ${n} fois de clé depuis votre dernier échange (chaque changement signé par la clé précédente).`
-          : `Le serveur ${domaine} a changé de clé (rotation signée par l'ancienne).`);
+          ? tr("Le serveur {domaine} a changé {n} fois de clé depuis votre dernier échange (chaque changement signé par la clé précédente).", { domaine, n })
+          : tr("Le serveur {domaine} a changé de clé (rotation signée par l'ancienne).", { domaine }));
       } else {
-        erreurs.push(`La clé du serveur ${domaine} n'est plus celle que cet appareil connaît, sans preuve de rotation. Envoi bloqué : vérifiez auprès de votre administrateur.`);
+        erreurs.push(tr("La clé du serveur {domaine} n'est plus celle que cet appareil connaît, sans preuve de rotation. Envoi bloqué : vérifiez auprès de votre administrateur.", { domaine }));
         continue;
       }
     }
     if (!(await verifierEnregistrementCle(f.enregistrement, cleServeur))) {
-      erreurs.push(`${r.email} : la clé n'est pas attestée par ${domaine}. Envoi bloqué.`); continue;
+      erreurs.push(tr("{email} : la clé n'est pas attestée par {domaine}. Envoi bloqué.", { email: r.email, domaine })); continue;
     }
     // Clé de signature (attestation v2) : notre serveur ne la relaie que vérifiée. Présente
     // mais fausse ici, c'est lui qui l'a altérée en route. verifierClesDestinataires s'appuie
     // ensuite sur elle pour contrôler le certificat de la clé de chiffrement.
     if (f.enregistrement.signature2 !== undefined && !(await verifierEnregistrementCleV2(f.enregistrement, cleServeur))) {
-      erreurs.push(`${r.email} : la clé d'identité n'est pas attestée par ${domaine}. Envoi bloqué.`); continue;
+      erreurs.push(tr("{email} : la clé d'identité n'est pas attestée par {domaine}. Envoi bloqué.", { email: r.email, domaine })); continue;
     }
     serveurs[domaine] = cleServeur;
     if (f.cleChangeeLe && !estVerifie(r.email, r.publicKey)) {
-      avertissements.push(`La clé de ${r.email} a changé (${new Date(f.cleChangeeLe + 'Z').toLocaleString()}). Comparez votre numéro de sécurité avant d'écrire quelque chose de sensible.`);
+      avertissements.push(tr("La clé de {email} a changé ({v2}). Comparez votre numéro de sécurité avant d'écrire quelque chose de sensible.", { email: r.email, v2: new Date(f.cleChangeeLe + 'Z').toLocaleString() }));
     }
   }
   ecrire(CLE_SERVEURS, serveurs);
@@ -86,6 +87,19 @@ export function marquerCertifiee(adresse) {
   if (t[k]) return;
   t[k] = new Date().toISOString();
   ecrire(CLE_CERTIFIEES, t);
+}
+
+// Adresses pour qui cet appareil a déjà chiffré avec une clé post-quantique (X-Wing)
+// certifiée : si elle disparaît ensuite, l'envoi le dit avant de repartir en RSA seul.
+const CLE_PQ_VUES = 'comet.cles.pq.vues';
+export const aClePQVue = (adresse) => !!lire(CLE_PQ_VUES)[String(adresse || '').toLowerCase()];
+export function marquerClePQVue(adresse) {
+  if (!adresse) return;
+  const t = lire(CLE_PQ_VUES);
+  const k = String(adresse).toLowerCase();
+  if (t[k]) return;
+  t[k] = new Date().toISOString();
+  ecrire(CLE_PQ_VUES, t);
 }
 
 export const estVerifie = (adresse, cle) => !!lire(CLE_VERIFIES)[`${String(adresse).toLowerCase()}|${cle}`];

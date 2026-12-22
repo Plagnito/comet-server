@@ -117,6 +117,28 @@ que lorsque les **deux** correspondants ont une clé de signature ; sinon la v1 
 affichée. Une marque « vérifié » porte désormais sur le couple de clés : passer en v2
 demande de comparer à nouveau.
 
+### 5 bis. Vérifier en personne par QR code (07/12/2026)
+
+Sous le numéro de sécurité, « Afficher mon code » montre un QR code, et « Scanner son code »
+lit celui du correspondant (détecteur de QR intégré au navigateur, là où il existe : Chrome
+et Edge sur Android et macOS, Safari récent ; ailleurs, « Coller son code » accepte le texte).
+Le code (`client/src/verification-qr.js`) porte **les deux moitiés** : l'empreinte de MES
+clés, et celle des clés que MON appareil voit pour l'autre. Qui le scanne vérifie les deux :
+une substitution dans un seul sens suffit à le faire échouer, avec un message qui dit
+lequel. Réussi, il marque le correspondant comme vérifié sur cet appareil ; chacun scanne le
+code de l'autre pour être vérifié des deux côtés.
+
+Empreinte : SHA-256 de `crymios-empreinte-v1
+<adresse>
+<clé RSA>
+<clé de signature>`,
+tronquée à 128 bits ; la clé de signature ne compte que si les deux en ont une (même règle
+que le numéro v2). Le code ne contient que des adresses et des empreintes : rien de secret.
+
+Limite dite telle quelle : l'application de bureau sous Windows n'a pas de détecteur de QR
+intégré ; il faudrait une bibliothèque de décodage (jsQR, par exemple), pas encore ajoutée.
+Le collage et le numéro de 60 chiffres restent disponibles.
+
 ## 6. Limites de la v1
 
 - **Boîtes partagées** : un envoi « depuis » une boîte n'est pas signé (la boîte n'a pas

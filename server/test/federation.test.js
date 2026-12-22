@@ -23,7 +23,9 @@ import { verifierDestinatairesFederes } from '../../client/src/federation.js';
 import { app } from '../src/server.js';
 import { chaineCanonique, digestDe, nouveauNonce, signer, texteRotation, empreinte, suivreRotations, texteCle, texteCle2 } from '../src/federation/signature.js';
 import { texteCertificat } from '../src/services/signature-auteur.js';
-import { appeler, estAdressePrivee } from '../src/federation/reseau.js';
+import { appeler, estAdressePrivee, ErreurReseau } from '../src/federation/reseau.js';
+import { raisonLisible } from '../src/federation/service.js';
+import { ErreurFederation } from '../src/federation/pairs.js';
 
 const ICI = dirname(fileURLToPath(import.meta.url));
 const SERVEUR = join(ICI, '..', 'src', 'server.js');
@@ -52,6 +54,8 @@ function paireEd() {
   return { pub: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'), priv: privateKey };
 }
 const C = { domaine: 'serveur-c.test', cle: paireEd(), rotation: null, port: 0, srv: null, cles: {} };
+// Un serveur déclaré mais éteint : rien n'écoute sur son port.
+const ETEINT = { domaine: 'eteint.test', port: 0 };
 
 function demarrerC() {
   return new Promise((resolve) => {
@@ -184,13 +188,13 @@ const livraisonDeC = (pour = 'dominique@serveur-b.test', de = 'eve@serveur-c.tes
 let camille, dominique;
 
 beforeAll(async () => {
-  [S.a.port, S.b.port, C.port] = await Promise.all([portLibre(), portLibre(), portLibre()]);
+  [S.a.port, S.b.port, C.port, ETEINT.port] = await Promise.all([portLibre(), portLibre(), portLibre(), portLibre()]);
   S.a.db = join(dossier, 'a.db');
   S.b.db = join(dossier, 'b.db');
   await demarrerC();
   await Promise.all([
     lancer(S.a, `${S.b.domaine}=http://127.0.0.1:${S.b.port}`),
-    lancer(S.b, `${S.a.domaine}=http://127.0.0.1:${S.a.port},${C.domaine}=http://127.0.0.1:${C.port}`),
+    lancer(S.b, `${S.a.domaine}=http://127.0.0.1:${S.a.port},${C.domaine}=http://127.0.0.1:${C.port},${ETEINT.domaine}=http://127.0.0.1:${ETEINT.port}`),
   ]);
   camille = await inscrire(S.a, 'camille', 'Camille');
   dominique = await inscrire(S.b, 'dominique', 'Dominique');
@@ -488,6 +492,33 @@ describe('fédération — requêtes forgées (faux serveur C)', () => {
     let statut = 0;
     for (let i = 0; i < 45 && statut !== 429; i++) statut = (await poster(S.b, '/livraison', signee(livraisonDeC()))).statut;
     expect(statut).toBe(429);
+  });
+});
+
+// ── Ce que lit l'utilisateur quand un serveur ne répond pas ─────────────────
+// Autrefois la raison était le message système brut (« connect ECONNREFUSED 127.0.0.1:… »),
+// affiché tel quel par le web et par Android, et recopié dans le courrier « non remis ».
+describe('fédération — raisons lisibles', () => {
+  it('serveur éteint, adresse jamais vue : raison lisible, sans détail technique', async () => {
+    const r = await api(S.b, 'GET', `/users/recipients?emails=${encodeURIComponent('personne@eteint.test')}`, dominique.jeton);
+    expect(r.statut, r.texte).toBe(200);
+    expect(r.json.recipients).toEqual([]);
+    expect(r.json.unknown).toEqual([]);   // injoignable ≠ absent : jamais de repli en clair
+    const [e] = r.json.federationErrors;
+    expect(e.adresse).toBe('personne@eteint.test');
+    expect(e.raison).toMatch(/^Le serveur eteint\.test ne répond pas pour l’instant/);
+    expect(e.raison).not.toMatch(/ECONNREFUSED|127\.0\.0\.1|connect/);
+  });
+
+  it('chaque cas rend une phrase adressée à l’utilisateur', () => {
+    const panne = new ErreurReseau('connect ECONNREFUSED 127.0.0.1:9', 'reseau');
+    expect(raisonLisible(panne, 'loin.fr', { essaisEpuises: true })).toBe('Le serveur loin.fr n’a pas répondu pendant 48 h.');
+    expect(raisonLisible(new ErreurReseau('délai dépassé', 'delai'), 'loin.fr')).toMatch(/^Le serveur loin\.fr ne répond pas/);
+    // Les refus de la fédération sont déjà rédigés pour être lus : gardés tels quels.
+    const bloque = new ErreurFederation('Le serveur loin.fr est bloqué sur ce serveur.', 'bloque', 403);
+    expect(raisonLisible(bloque, 'loin.fr')).toBe(bloque.message);
+    expect(raisonLisible(new ErreurReseau('redirection refusée', 'redirection'), 'loin.fr')).toBe('Échange impossible avec le serveur loin.fr (redirection refusée).');
+    expect(raisonLisible(new Error('réponse 418'), 'loin.fr')).toBe('Échange impossible avec le serveur loin.fr.');
   });
 });
 

@@ -6,10 +6,11 @@ import { useAuth } from '../auth.jsx';
 import { archiver, lireArchive, DELAIS, DELAI_DEFAUT } from '../archive-usb.js';
 import { dateDe, mbox } from '../export-mbox.js';
 import Icon from './Icon.jsx';
+import { tr, locale, unite } from '../i18n.js';
 
 const pont = () => (typeof window !== 'undefined' ? window.cometDesktop?.archive : undefined);
 const cleReglages = (userId) => `crymios.archiveUsb.${userId}`;
-const LIBELLE_DELAI = { 7: '7 jours', 30: '30 jours', 90: '3 mois', 365: '1 an' };
+const LIBELLE_DELAI = { 7: tr("7 jours"), 30: tr("30 jours"), 90: tr("3 mois"), 365: tr("1 an") };
 const RELANCE_MS = 6 * 60 * 60_000; // clé laissée branchée : un passage toutes les 6 h
 const SONDE_MS = 10_000;
 
@@ -21,8 +22,8 @@ function ecrireReglages(userId, r) {
   localStorage.setItem(cleReglages(userId), JSON.stringify(r));
   window.dispatchEvent(new CustomEvent('crymios:archive-reglages'));
 }
-const octetsLisibles = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} Go` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} Mo` : `${Math.max(1, Math.round(n / 1e3))} ko`);
-const jour = (s) => dateDe(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+const octetsLisibles = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} ${unite('Go')}` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} ${unite('Mo')}` : `${Math.max(1, Math.round(n / 1e3))} ${unite('ko')}`);
+const jour = (s) => dateDe(s).toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Les clés branchées, sondées régulièrement (le branchement n'a pas d'événement côté page). */
 function useCles() {
@@ -93,11 +94,11 @@ export function ArchivageAuto() {
     <div className={`encart-etat ${etat.erreur ? 'alerte' : 'accent'}`} role="status" style={{ margin: '8px 12px' }}>
       <Icon name={etat.erreur ? 'alert' : 'archive'} size={16} />
       <div style={{ flex: 1 }}>
-        {etat.en && <>Archivage sur la clé USB… {etat.archives ? `${etat.archives} message(s) mis à l’abri` : ''}</>}
-        {!etat.en && !etat.erreur && <><b>{etat.archives} message(s)</b> archivé(s) sur la clé USB et retiré(s) du serveur.</>}
+        {etat.en && <>{tr("Archivage sur la clé USB… {v1}", { v1: etat.archives ? tr("{archives} message(s) mis à l’abri", { archives: etat.archives }) : '' })}</>}
+        {!etat.en && !etat.erreur && <>{tr("<1>{archives} message(s)</1> archivé(s) sur la clé USB et retiré(s) du serveur.", { archives: etat.archives }, [<b />])}</>}
         {!etat.en && etat.erreur && <>{etat.erreur}</>}
       </div>
-      {!etat.en && <button className="btn ghost" onClick={() => setEtat(null)} aria-label="Fermer"><Icon name="close" size={14} /></button>}
+      {!etat.en && <button className="btn ghost" onClick={() => setEtat(null)} aria-label={tr("Fermer")}><Icon name="close" size={14} /></button>}
     </div>
   );
 }
@@ -146,10 +147,9 @@ export default function ArchiveUsb() {
         <div className="conservation-tete">
           <div className="conservation-pictogramme"><Icon name="archive" size={19} /></div>
           <div>
-            <div className="conservation-titre">Archive sur clé USB</div>
+            <div className="conservation-titre">{tr("Archive sur clé USB")}</div>
             <div className="conservation-raison">
-              Gardez votre ancien courrier chez vous, sur une clé USB, et retirez-le du serveur. Disponible dans
-              l’application de bureau Crymios : un navigateur ne peut pas écrire seul sur une clé.
+              {tr("Gardez votre ancien courrier chez vous, sur une clé USB, et retirez-le du serveur. Disponible dans l’application de bureau Crymios : un navigateur ne peut pas écrire seul sur une clé.")}
             </div>
           </div>
         </div>
@@ -163,24 +163,24 @@ export default function ArchiveUsb() {
   async function designer() {
     setMsg('');
     try {
-      const c = await pont().designer('Archive Crymios');
+      const c = await pont().designer(tr("Archive Crymios"));
       if (!c) return;
       regler({ cleId: c.id });
       sonder();
-      setMsg('Clé désignée. Gardez-la en lieu sûr : le courrier archivé n’existe plus que sur elle.');
-    } catch (e) { setMsg(`Impossible d’utiliser cet emplacement : ${e.message || e}`); }
+      setMsg(tr("Clé désignée. Gardez-la en lieu sûr : le courrier archivé n’existe plus que sur elle."));
+    } catch (e) { setMsg(tr("Impossible d’utiliser cet emplacement : {v1}", { v1: e.message || e })); }
   }
 
   async function archiverMaintenant() {
     if (!cle) return;
-    if (!window.confirm(`Le courrier de plus de ${LIBELLE_DELAI[jours] || `${jours} jours`} va être copié sur la clé, vérifié, puis retiré du serveur. Il ne sera plus visible sur vos autres appareils (téléphone, navigateur) ; vos correspondants gardent leurs copies. Continuer ?`)) return;
-    setBusy(true); setMsg('Archivage…');
+    if (!window.confirm(tr("Le courrier de plus de {v1} va être copié sur la clé, vérifié, puis retiré du serveur. Il ne sera plus visible sur vos autres appareils (téléphone, navigateur) ; vos correspondants gardent leurs copies. Continuer ?", { v1: LIBELLE_DELAI[jours] || `${jours} jours` }))) return;
+    setBusy(true); setMsg(tr("Archivage…"));
     try {
       const b = await lancerPassage({
         racine: cle.racine, email: user.email, publicKey: user.publicKey, privateKey, jours,
-        surProgres: (p) => setMsg(`${p.archives} message(s) mis à l’abri…`),
+        surProgres: (p) => setMsg(tr("{archives} message(s) mis à l’abri…", { archives: p.archives })),
       });
-      setMsg(b.erreur || `${b.archives} message(s) archivé(s) sur la clé et retiré(s) du serveur${b.enAttente ? ` ; ${b.enAttente} attendent encore une pièce jointe et restent en ligne` : ''}.`);
+      setMsg(b.erreur || tr("{archives} message(s) archivé(s) sur la clé et retiré(s) du serveur{v2}.", { archives: b.archives, v2: b.enAttente ? ` ; ${b.enAttente} attendent encore une pièce jointe et restent en ligne` : '' }));
       recharger();
     } catch (e) { setMsg(e.message || String(e)); }
     finally { setBusy(false); }
@@ -188,18 +188,18 @@ export default function ArchiveUsb() {
 
   async function ouvrirArchive() {
     if (!cle) return;
-    setBusy(true); setMsg('Lecture de la clé…');
+    setBusy(true); setMsg(tr("Lecture de la clé…"));
     try {
       const a = await lireArchive({ racine: cle.racine, email: user.email, privateKey });
       setArchive(a);
-      setMsg(a.messages.length ? '' : 'Aucun courrier archivé sur cette clé pour ce compte.');
-    } catch (e) { setMsg(`Lecture impossible : ${e.message || e}`); }
+      setMsg(a.messages.length ? '' : tr("Aucun courrier archivé sur cette clé pour ce compte."));
+    } catch (e) { setMsg(tr("Lecture impossible : {v1}", { v1: e.message || e })); }
     finally { setBusy(false); }
   }
 
   function exporterLisible() {
     if (!archive?.messages.length) return;
-    if (!window.confirm('Le fichier .mbox sera EN CLAIR : quiconque y a accès pourra lire ce courrier. Enregistrez-le en lieu sûr. Continuer ?')) return;
+    if (!window.confirm(tr("Le fichier .mbox sera EN CLAIR : quiconque y a accès pourra lire ce courrier. Enregistrez-le en lieu sûr. Continuer ?"))) return;
     enregistrer(mbox(archive.messages), `crymios-archive-${new Date().toISOString().slice(0, 10)}.mbox`);
   }
 
@@ -208,10 +208,9 @@ export default function ArchiveUsb() {
       <div className="conservation-tete">
         <div className="conservation-pictogramme"><Icon name="archive" size={19} /></div>
         <div>
-          <div className="conservation-titre">Archive sur clé USB</div>
+          <div className="conservation-titre">{tr("Archive sur clé USB")}</div>
           <div className="conservation-raison">
-            Votre ancien courrier part sur une clé USB qui reste chez vous, puis le serveur l’oublie. La clé ne
-            contient que du chiffré : sans votre mot de passe, elle ne dit rien, pas même à qui elle appartient.
+            {tr("Votre ancien courrier part sur une clé USB qui reste chez vous, puis le serveur l’oublie. La clé ne contient que du chiffré : sans votre mot de passe, elle ne dit rien, pas même à qui elle appartient.")}
           </div>
         </div>
       </div>
@@ -219,14 +218,14 @@ export default function ArchiveUsb() {
       <div className={`encart-etat ${cle ? 'accent' : 'neutre'}`} role="status">
         <Icon name={cle ? 'check' : 'info'} size={16} />
         <div>
-          {!designee && <>Aucune clé désignée.</>}
-          {designee && !cle && <>Clé désignée <b>non branchée</b>. Branchez-la pour archiver ou relire votre courrier.</>}
-          {cle && <>Clé branchée : <b>{cle.racine}</b>{cle.libre != null && <> — {octetsLisibles(cle.libre)} libres</>}.</>}
-          {resume && <><br />{resume.nombre ? <><b>{resume.nombre} message(s)</b> de plus de {LIBELLE_DELAI[jours] || `${jours} jours`} sur le serveur (≈ {octetsLisibles(resume.octets)}).</> : <>Rien de plus de {LIBELLE_DELAI[jours] || `${jours} jours`} sur le serveur.</>}</>}
+          {!designee && <>{tr("Aucune clé désignée.")}</>}
+          {designee && !cle && <>{tr("Clé désignée <1>non branchée</1>. Branchez-la pour archiver ou relire votre courrier.", null, [<b />])}</>}
+          {cle && <>{tr("Clé branchée : <1>{racine}</1>", { racine: cle.racine }, [<b />])}{cle.libre != null && <> {tr("— {v1} libres", { v1: octetsLisibles(cle.libre) })}</>}.</>}
+          {resume && <><br />{resume.nombre ? <>{tr("<1>{nombre} message(s)</1> de plus de {v2} sur le serveur (≈ {v3}).", { nombre: resume.nombre, v2: LIBELLE_DELAI[jours] || `${jours} jours`, v3: octetsLisibles(resume.octets) }, [<b />])}</> : <>{tr("Rien de plus de {v1} sur le serveur.", { v1: LIBELLE_DELAI[jours] || `${jours} jours` })}</>}</>}
         </div>
       </div>
 
-      <div className="conservation-etiquette" id="archive-delai">Archiver le courrier de plus de</div>
+      <div className="conservation-etiquette" id="archive-delai">{tr("Archiver le courrier de plus de")}</div>
       <div className="segments" role="group" aria-labelledby="archive-delai">
         {DELAIS.map((j) => (
           <button key={j} type="button" className="segment" aria-pressed={jours === j} onClick={() => regler({ jours: j })}>{LIBELLE_DELAI[j]}</button>
@@ -235,21 +234,21 @@ export default function ArchiveUsb() {
 
       <label className="setting-row" style={{ gap: 10, padding: '10px 0' }}>
         <input type="checkbox" checked={!!reglages.auto} onChange={(e) => regler({ auto: e.target.checked })} />
-        <span>Archiver automatiquement quand la clé est branchée</span>
+        <span>{tr("Archiver automatiquement quand la clé est branchée")}</span>
       </label>
 
       <div className="conservation-actions">
-        <button className="btn ghost" disabled={busy} onClick={designer}><Icon name="download" size={15} /> {designee ? 'Changer de clé' : 'Désigner une clé USB'}</button>
-        {cle && <button className="btn" disabled={busy || !privateKey || !resume?.nombre} onClick={archiverMaintenant}><Icon name="archive" size={15} /> Archiver maintenant</button>}
-        {cle && <button className="btn ghost" disabled={busy || !privateKey} onClick={ouvrirArchive}><Icon name="inbox" size={15} /> Ouvrir l’archive</button>}
+        <button className="btn ghost" disabled={busy} onClick={designer}><Icon name="download" size={15} /> {designee ? tr("Changer de clé") : tr("Désigner une clé USB")}</button>
+        {cle && <button className="btn" disabled={busy || !privateKey || !resume?.nombre} onClick={archiverMaintenant}><Icon name="archive" size={15} /> {tr("Archiver maintenant")}</button>}
+        {cle && <button className="btn ghost" disabled={busy || !privateKey} onClick={ouvrirArchive}><Icon name="inbox" size={15} /> {tr("Ouvrir l’archive")}</button>}
       </div>
       {msg && <div className="conservation-message">{msg}</div>}
 
       {archive && archive.messages.length > 0 && (
         <div className="archive-usb-liste" style={{ marginTop: 10 }}>
           <div className="conservation-etiquette" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ flex: 1 }}>{archive.messages.length} message(s) archivé(s){archive.illisibles ? `, ${archive.illisibles} illisible(s)` : ''}</span>
-            <button className="btn ghost" onClick={exporterLisible}><Icon name="download" size={14} /> Exporter en .mbox lisible</button>
+            <span style={{ flex: 1 }}>{tr("{length} message(s) archivé(s){v2}", { length: archive.messages.length, v2: archive.illisibles ? `, ${archive.illisibles} illisible(s)` : '' })}</span>
+            <button className="btn ghost" onClick={exporterLisible}><Icon name="download" size={14} /> {tr("Exporter en .mbox lisible")}</button>
           </div>
           <div className="list" style={{ maxHeight: 320, overflow: 'auto' }}>
             {archive.messages.map((m) => (
@@ -257,7 +256,7 @@ export default function ArchiveUsb() {
                 <button type="button" className="setting-row" style={{ width: '100%', textAlign: 'left', padding: '6px 0', background: 'none', border: 0, cursor: 'pointer', color: 'inherit' }}
                   onClick={() => setOuvert(ouvert === m ? null : m)} aria-expanded={ouvert === m}>
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    <b>{m.subject || '(sans objet)'}</b> — {m.from?.displayName || m.from?.email}
+                    <b>{m.subject || tr("(sans objet)")}</b> — {m.from?.displayName || m.from?.email}
                   </span>
                   <span style={{ fontSize: 12, opacity: 0.7 }}>{jour(m.sentAt)}</span>
                 </button>
@@ -268,7 +267,7 @@ export default function ArchiveUsb() {
                       <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                         {m.pieces.map((p, i) => (p.donnees
                           ? <button key={i} type="button" className="btn ghost" onClick={() => enregistrerPiece(p)}><Icon name="paperclip" size={13} /> {p.nom}</button>
-                          : <span key={i} style={{ opacity: 0.7 }}><Icon name="paperclip" size={13} /> {p.nom} (non disponible)</span>))}
+                          : <span key={i} style={{ opacity: 0.7 }}><Icon name="paperclip" size={13} /> {tr("{nom} (non disponible)", { nom: p.nom })}</span>))}
                       </div>
                     )}
                     {!m.pieces?.length && !!m.attachments?.length && <div style={{ marginTop: 6, opacity: 0.75 }}><Icon name="paperclip" size={13} /> {m.attachments.map((a) => a.filename).filter(Boolean).join(', ')}</div>}
@@ -283,9 +282,7 @@ export default function ArchiveUsb() {
       <div className="conservation-note">
         <Icon name="alert" size={13} />
         <div>
-          Le courrier archivé n’existe plus que sur la clé : une clé perdue ou abîmée, c’est ce courrier perdu.
-          Copiez de temps en temps le dossier « Crymios-Archive » sur un autre support (il reste chiffré). Les
-          copies de vos correspondants ne sont pas touchées.
+          {tr("Le courrier archivé n’existe plus que sur la clé : une clé perdue ou abîmée, c’est ce courrier perdu. Copiez de temps en temps le dossier « Crymios-Archive » sur un autre support (il reste chiffré). Les copies de vos correspondants ne sont pas touchées.")}
         </div>
       </div>
     </div>

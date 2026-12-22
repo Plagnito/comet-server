@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { signerRedirection } from '../crypto.js';
 import { passkeysPossibles, preuvePasskey, messagePasskey } from '../passkey.js';
+import { tr } from '../i18n.js';
 
 // Déménager son compte vers un autre serveur Crymios (docs/demenagement.md).
 // Tout part : courrier, contacts, agenda, tâches, notes, coffre — chiffré, avec les mêmes clés
@@ -11,10 +12,10 @@ const CLE_SUIVI = 'crymios-demenagement';
 /** Un départ confirmé depuis cet appareil attend d'être suivi (l'accueil ouvre alors la connexion). */
 export const demenagementEnSuivi = () => { try { return !!localStorage.getItem(CLE_SUIVI); } catch { return false; } };
 const ETATS = {
-  confirme: 'Le serveur d’arrivée va chercher votre compte…',
-  transfert: 'Transfert en cours…',
-  termine: 'Terminé : votre compte est sur son nouveau serveur.',
-  annule: 'Ce départ a été annulé.',
+  confirme: tr("Le serveur d’arrivée va chercher votre compte…"),
+  transfert: tr("Transfert en cours…"),
+  termine: tr("Terminé : votre compte est sur son nouveau serveur."),
+  annule: tr("Ce départ a été annulé."),
 };
 
 export default function Demenagement({ adresse, facteurRequis, passkeyIci }) {
@@ -37,7 +38,7 @@ export default function Demenagement({ adresse, facteurRequis, passkeyIci }) {
     try {
       const r = await api.post('/demenagement/depart', { vers: vers.trim() });
       // Ce que l'appareil signera est construit depuis ce que la personne a tapé et lu ici.
-      if (r.vers !== vers.trim().toLowerCase() || (adresse && r.de !== adresse.toLowerCase())) throw new Error('Le serveur a répondu pour une autre adresse : départ arrêté.');
+      if (r.vers !== vers.trim().toLowerCase() || (adresse && r.de !== adresse.toLowerCase())) throw new Error(tr("Le serveur a répondu pour une autre adresse : départ arrêté."));
       setAnnonce(r); setEtape('confirmer');
     } catch (err) { setErreur(err.message); }
     setOccupe(false);
@@ -51,7 +52,7 @@ export default function Demenagement({ adresse, facteurRequis, passkeyIci }) {
   async function confirmer() {
     setErreur(''); setOccupe(true);
     try {
-      if (!signIdentity) throw new Error('L’identité de signature de cet appareil n’est pas ouverte : rechargez la page, puis recommencez.');
+      if (!signIdentity) throw new Error(tr("L’identité de signature de cet appareil n’est pas ouverte : rechargez la page, puis recommencez."));
       const signature = await signerRedirection(signIdentity, annonce);
       await api.post('/demenagement/depart/confirmer', {
         id: annonce.id, signature,
@@ -67,51 +68,51 @@ export default function Demenagement({ adresse, facteurRequis, passkeyIci }) {
   if (etape === 'repos') {
     return (
       <div style={{ marginTop: 16 }}>
-        <div className="setting-title">Déménager mon compte</div>
-        <div className="setting-desc">Emportez tout votre compte sur un autre serveur Crymios (celui de votre entreprise, par exemple) : courrier, contacts, agenda, tâches, notes et coffre, toujours chiffrés. Votre mot de passe ne change pas, et votre adresse actuelle renverra vers la nouvelle.</div>
+        <div className="setting-title">{tr("Déménager mon compte")}</div>
+        <div className="setting-desc">{tr("Emportez tout votre compte sur un autre serveur Crymios (celui de votre entreprise, par exemple) : courrier, contacts, agenda, tâches, notes et coffre, toujours chiffrés. Votre mot de passe ne change pas, et votre adresse actuelle renverra vers la nouvelle.")}</div>
         {!adresse
-          ? <div className="setting-desc" style={{ marginTop: 6 }}>Votre adresse n’est pas joignable depuis les autres serveurs : le déménagement n’est pas possible depuis ce compte.</div>
-          : <button className="btn ghost" style={{ marginTop: 10 }} onClick={() => setEtape('adresse')}>Déménager vers un autre serveur…</button>}
+          ? <div className="setting-desc" style={{ marginTop: 6 }}>{tr("Votre adresse n’est pas joignable depuis les autres serveurs : le déménagement n’est pas possible depuis ce compte.")}</div>
+          : <button className="btn ghost" style={{ marginTop: 10 }} onClick={() => setEtape('adresse')}>{tr("Déménager vers un autre serveur…")}</button>}
       </div>
     );
   }
 
   return (
     <div style={{ marginTop: 16, border: '1px solid var(--line, #2a2e42)', borderRadius: 12, padding: 14 }}>
-      <div className="setting-title">Déménager mon compte</div>
+      <div className="setting-title">{tr("Déménager mon compte")}</div>
       {erreur && <div className="alert" style={{ marginTop: 10 }}>{erreur}</div>}
 
       {etape === 'adresse' && (
         <form onSubmit={verifier}>
-          <div className="setting-desc">Votre nouvelle adresse, sur l’autre serveur. Son administrateur doit accepter les arrivées ; le nom doit y être libre.</div>
+          <div className="setting-desc">{tr("Votre nouvelle adresse, sur l’autre serveur. Son administrateur doit accepter les arrivées ; le nom doit y être libre.")}</div>
           <input className="input" value={vers} onChange={(e) => setVers(e.target.value)} placeholder="prenom@entreprise.fr" style={{ marginTop: 10 }} autoFocus />
-          <div className="modal-foot"><button type="button" className="btn ghost" onClick={annuler}>Annuler</button><button className="btn" disabled={occupe || !vers.includes('@')}>{occupe ? 'Vérification…' : 'Vérifier'}</button></div>
+          <div className="modal-foot"><button type="button" className="btn ghost" onClick={annuler}>{tr("Annuler")}</button><button className="btn" disabled={occupe || !vers.includes('@')}>{occupe ? tr("Vérification…") : tr("Vérifier")}</button></div>
         </form>
       )}
 
       {etape === 'confirmer' && annonce && (<>
-        <div className="setting-desc">Le serveur <b>{annonce.domaine}</b> accepte votre arrivée sous l’adresse <b>{annonce.vers}</b>.</div>
+        <div className="setting-desc">{tr("Le serveur <1>{domaine}</1> accepte votre arrivée sous l’adresse <2>{vers}</2>.", { domaine: annonce.domaine, vers: annonce.vers }, [<b />, <b />])}</div>
         {annonce.empreinte && (<>
-          <div className="setting-desc" style={{ marginTop: 8 }}>Empreinte de ce serveur — demandez à son administrateur de vous confirmer qu’il voit la même :</div>
+          <div className="setting-desc" style={{ marginTop: 8 }}>{tr("Empreinte de ce serveur — demandez à son administrateur de vous confirmer qu’il voit la même :")}</div>
           <div className="secret-box" style={{ fontSize: 14, letterSpacing: 1 }}>{annonce.empreinte}</div>
         </>)}
         <ul className="setting-desc" style={{ marginTop: 8, paddingLeft: 18 }}>
-          <li>Tout votre compte part sur {annonce.domaine}, puis il est effacé d’ici.</li>
-          <li>Vous serez déconnecté partout ; reconnectez-vous ensuite sur le nouveau serveur avec <b>{annonce.vers}</b> et votre mot de passe actuel.</li>
-          <li>Le courrier envoyé à <b>{annonce.de}</b> sera redirigé vers votre nouvelle adresse.</li>
-          <li>Les pièces jointes des courriels venus de l’extérieur (hors Crymios) ne suivent pas encore.</li>
+          <li>{tr("Tout votre compte part sur {domaine}, puis il est effacé d’ici.", { domaine: annonce.domaine })}</li>
+          <li>{tr("Vous serez déconnecté partout ; reconnectez-vous ensuite sur le nouveau serveur avec <1>{vers}</1> et votre mot de passe actuel.", { vers: annonce.vers }, [<b />])}</li>
+          <li>{tr("Le courrier envoyé à <1>{de}</1> sera redirigé vers votre nouvelle adresse.", { de: annonce.de }, [<b />])}</li>
+          <li>{tr("Les pièces jointes des courriels venus de l’extérieur (hors Crymios) ne suivent pas encore.")}</li>
         </ul>
-        <label style={{ display: 'flex', gap: 8, marginTop: 10 }}><input type="checkbox" checked={compris} onChange={(e) => setCompris(e.target.checked)} /> J’ai compris : mon compte quitte ce serveur.</label>
-        <input className="input" type="password" value={motDePasse} onChange={(e) => setMotDePasse(e.target.value)} placeholder="Mot de passe actuel" autoComplete="current-password" style={{ marginTop: 10 }} />
+        <label style={{ display: 'flex', gap: 8, marginTop: 10 }}><input type="checkbox" checked={compris} onChange={(e) => setCompris(e.target.checked)} /> {tr("J’ai compris : mon compte quitte ce serveur.")}</label>
+        <input className="input" type="password" value={motDePasse} onChange={(e) => setMotDePasse(e.target.value)} placeholder={tr("Mot de passe actuel")} autoComplete="current-password" style={{ marginTop: 10 }} />
         {facteurRequis && (preuvePk
-          ? <div className="setting-desc" style={{ marginTop: 10 }}>Passkey vérifiée. <button type="button" className="btn ghost" style={{ marginLeft: 6 }} onClick={() => setPreuvePk(null)}>Utiliser un code</button></div>
+          ? <div className="setting-desc" style={{ marginTop: 10 }}>{tr("Passkey vérifiée.")} <button type="button" className="btn ghost" style={{ marginLeft: 6 }} onClick={() => setPreuvePk(null)}>{tr("Utiliser un code")}</button></div>
           : (<>
-            <input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code 2FA actuel ou code de récupération" style={{ marginTop: 10 }} />
-            {passkeyIci && passkeysPossibles() && <button type="button" className="btn ghost" style={{ marginTop: 8 }} disabled={occupe} onClick={prouverParPasskey}>Utiliser une passkey à la place</button>}
+            <input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder={tr("Code 2FA actuel ou code de récupération")} style={{ marginTop: 10 }} />
+            {passkeyIci && passkeysPossibles() && <button type="button" className="btn ghost" style={{ marginTop: 8 }} disabled={occupe} onClick={prouverParPasskey}>{tr("Utiliser une passkey à la place")}</button>}
           </>))}
         <div className="modal-foot">
-          <button className="btn ghost" onClick={annuler}>Annuler</button>
-          <button className="btn" style={{ background: 'var(--danger)' }} disabled={occupe || !compris || !motDePasse || (facteurRequis && !preuvePk && !code)} onClick={confirmer}>{occupe ? 'Envoi…' : 'Déménager'}</button>
+          <button className="btn ghost" onClick={annuler}>{tr("Annuler")}</button>
+          <button className="btn" style={{ background: 'var(--danger)' }} disabled={occupe || !compris || !motDePasse || (facteurRequis && !preuvePk && !code)} onClick={confirmer}>{occupe ? tr("Envoi…") : tr("Déménager")}</button>
         </div>
       </>)}
     </div>
@@ -148,12 +149,11 @@ export function SuiviDemenagement() {
   const site = suivi?.site || d.site;
   return (
     <div className={suivi?.etat === 'annule' ? 'alert' : 'note-info'} style={{ marginBottom: 14, textAlign: 'left' }}>
-      <b>Déménagement vers {d.vers}</b>
-      <div style={{ marginTop: 4 }}>{ETATS[suivi?.etat] || 'Départ confirmé.'}</div>
+      {tr("<1>Déménagement vers {vers}</1>{el2}", { vers: d.vers, el2: <div style={{ marginTop: 4 }}>{ETATS[suivi?.etat] || tr("Départ confirmé.")}</div> }, [<b />])}
       {suivi?.etat === 'termine' && (
-        <div style={{ marginTop: 4 }}>Connectez-vous {site ? <>sur <a href={site} target="_blank" rel="noreferrer">{site}</a></> : <>sur le serveur de {d.domaine}</>} avec <b>{d.vers}</b> et votre mot de passe actuel.</div>
+        <div style={{ marginTop: 4 }}>{tr("Connectez-vous")} {site ? <>{tr("sur <1>{site}</1>", { site }, [<a href={site} target="_blank" rel="noreferrer" />])}</> : <>{tr("sur le serveur de {domaine}", { domaine: d.domaine })}</>} {tr("avec <1>{vers}</1> et votre mot de passe actuel.", { vers: d.vers }, [<b />])}</div>
       )}
-      {(suivi?.etat === 'termine' || suivi?.etat === 'annule') && <button type="button" className="btn ghost" style={{ marginTop: 8 }} onClick={oublier}>Masquer</button>}
+      {(suivi?.etat === 'termine' || suivi?.etat === 'annule') && <button type="button" className="btn ghost" style={{ marginTop: 8 }} onClick={oublier}>{tr("Masquer")}</button>}
     </div>
   );
 }

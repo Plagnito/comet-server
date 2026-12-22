@@ -1,7 +1,7 @@
 {
   "_lisez-moi": "Modèle du paquet npm @plagnito/crymios-server. scripts/paquet-npm.mjs le complète (dépendances du serveur, fichiers, commit) et écrit le package.json du paquet. Une version publiée ne se republie jamais : changer « version » avant chaque publication.",
   "name": "@plagnito/crymios-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Your own Crymios server in one command: end-to-end encrypted mail, team chat, calendar and vault.",
   "license": "AGPL-3.0-only",
   "author": "Plagnito",

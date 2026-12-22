@@ -10,11 +10,15 @@
 #  code de la box AUPRÈS DE VOTRE SERVEUR (même version que lui), installe un service qui
 #  démarre seul et redémarre après une coupure, puis affiche le code de vérification.
 #  Relancer la même commande (le jeton peut alors être omis) met la box à jour.
+#  La box se met aussi à jour SEULE, environ une fois par heure, mais seulement vers une
+#  version signée par la construction du dépôt (minuteur « comet-box-maj », clé posée dans
+#  /etc/comet-box/cle-maj.pem ; voir docs/mises-a-jour-signees.md).
 #
 #  Options :
 #    --central <url>      adresse du serveur Comet (par défaut : celui qui a servi ce script)
 #    --port-local <n>     port sur le réseau de la maison (défaut 4799 ; 0 = désactivé)
 #    --donnees <dossier>  données de la box (défaut /var/lib/comet-box)
+#    --sans-maj-auto      pas de mise à jour automatique (--maj-auto la rétablit)
 #    --desinstaller       retire le service, le code et la configuration ; GARDE les données
 #    -h, --help           cette aide
 # ─────────────────────────────────────────────────────────────────────────────
@@ -28,8 +32,12 @@ DONNEES=/var/lib/comet-box
 CODE=/opt/comet-box
 CONF=/etc/comet-box/box.env
 SERVICE=comet-box
+SERVICE_MAJ=comet-box-maj
+CLE_MAJ=/etc/comet-box/cle-maj.pem
+ETAT_MAJ=/var/lib/comet-box-maj
 UTILISATEUR=comet-box
 DESINSTALLER=0
+MAJ_AUTO=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,7 +45,9 @@ while [ $# -gt 0 ]; do
     --port-local) PORT_LOCAL="$2"; shift 2 ;;
     --donnees) DONNEES="$2"; shift 2 ;;
     --desinstaller) DESINSTALLER=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --sans-maj-auto) MAJ_AUTO=0; shift ;;
+    --maj-auto) MAJ_AUTO=1; shift ;;
+    -h|--help) sed -n '2,23p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     cbx_*) JETON="$1"; shift ;;
     *) echo "Argument inconnu : $1 (voir --help)" >&2; exit 1 ;;
   esac
@@ -53,10 +63,11 @@ command -v systemctl >/dev/null 2>&1 || echec "systemd est introuvable : ce scri
 
 if [ "$DESINSTALLER" -eq 1 ]; then
   dire "Désinstallation de la box"
+  systemctl disable --now "$SERVICE_MAJ.timer" >/dev/null 2>&1 || true
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
-  rm -f "/etc/systemd/system/$SERVICE.service"
+  rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$SERVICE_MAJ.service" "/etc/systemd/system/$SERVICE_MAJ.timer"
   systemctl daemon-reload
-  rm -rf "$CODE" "$CODE.ancien" "$(dirname "$CONF")"
+  rm -rf "$CODE" "$CODE.ancien" "$CODE.nouveau" "$CODE.refusee" "$(dirname "$CONF")" "$ETAT_MAJ" "/var/cache/$SERVICE_MAJ"
   id "$UTILISATEUR" >/dev/null 2>&1 && userdel "$UTILISATEUR" 2>/dev/null || true
   ok "service, code et configuration retirés"
   # Les données sont le courrier que la box garde, peut-être le seul exemplaire : on ne les
@@ -71,7 +82,9 @@ if [ -f "$CONF" ]; then
   . "$CONF"
   [ -n "$JETON" ] || JETON="${COMET_BOX_JETON:-}"
   [ -n "$CENTRAL" ] || CENTRAL="${COMET_CENTRAL:-}"
+  [ -n "$MAJ_AUTO" ] || MAJ_AUTO="${COMET_BOX_MAJ_AUTO:-}"
 fi
+[ -n "$MAJ_AUTO" ] || MAJ_AUTO=1
 CENTRAL="${CENTRAL%/}"
 [ -n "$JETON" ] || echec "Jeton de box manquant. Créez-le dans Comet : Paramètres → Confidentialité → Box maison."
 case "$JETON" in cbx_*) ;; *) echec "Ce jeton ne ressemble pas à un jeton de box (cbx_…)." ;; esac
@@ -124,7 +137,7 @@ dire "Dépendances (npm ci, quelques minutes sur un Pi)"
 ( cd "$tmp/code/server" && npm ci --omit=dev --no-audit --no-fund --loglevel=error >/dev/null )
 ok "installées"
 # Remplacement d'un bloc : l'ancien code reste en place tant que le nouveau n'est pas prêt.
-rm -rf "$CODE.ancien"
+rm -rf "$CODE.ancien" "$CODE.nouveau" "$CODE.refusee"
 [ -d "$CODE" ] && mv "$CODE" "$CODE.ancien"
 mv "$tmp/code" "$CODE"
 chown -R root:root "$CODE"; chmod -R a+rX,go-w "$CODE"
@@ -138,8 +151,20 @@ COMET_CENTRAL=$CENTRAL
 COMET_BOX_JETON=$JETON
 COMET_BOX_DATA=$DONNEES
 COMET_BOX_PORT_LOCAL=$PORT_LOCAL
+COMET_BOX_MAJ_AUTO=$MAJ_AUTO
 CONFIG
 chmod 600 "$CONF"; umask 022
+
+# Clé de vérification des mises à jour automatiques : celle du code qu'on vient d'installer.
+# Ce geste-ci fait confiance au serveur (le script lui-même en vient) ; les mises à jour
+# automatiques, elles, ne lui font plus confiance : elles exigent une signature de cette clé.
+if [ -f "$CODE/desktop/cle-mises-a-jour.pem" ]; then
+  install -m 644 -o root -g root "$CODE/desktop/cle-mises-a-jour.pem" "$CLE_MAJ"
+else
+  rm -f "$CLE_MAJ"
+fi
+# Installation à la main = nouvelle référence : la mise à jour automatique la relira.
+rm -f "$ETAT_MAJ/etat.json"
 
 # ── 5. Service ───────────────────────────────────────────────────────────────
 dire "Service systemd « $SERVICE »"
@@ -173,6 +198,52 @@ systemctl enable --quiet "$SERVICE"
 debut="$(date '+%Y-%m-%d %H:%M:%S')"
 systemctl restart "$SERVICE"
 ok "démarré"
+
+# ── 5 bis. Mise à jour automatique, signée ───────────────────────────────────
+cat > "/etc/systemd/system/$SERVICE_MAJ.service" <<UNITE
+[Unit]
+Description=Mise à jour signée de la box maison Comet
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=$CONF
+Environment=COMET_BOX_CODE=$CODE
+Environment=COMET_BOX_CLE_MAJ=$CLE_MAJ
+Environment=COMET_BOX_SERVICE=$SERVICE
+Environment=npm_config_cache=/var/cache/$SERVICE_MAJ
+ExecStart=$NODE $CODE/server/box/maj.js
+StateDirectory=$SERVICE_MAJ
+StateDirectoryMode=0700
+CacheDirectory=$SERVICE_MAJ
+# /etc et /usr en lecture seule : la mise à jour ne peut toucher ni sa clé, ni ses unités.
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+TimeoutStartSec=45min
+UNITE
+cat > "/etc/systemd/system/$SERVICE_MAJ.timer" <<UNITE
+[Unit]
+Description=Cherche environ chaque heure une mise à jour signée de la box maison Comet
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target
+UNITE
+systemctl daemon-reload
+if [ "$MAJ_AUTO" = "1" ] && [ -f "$CLE_MAJ" ]; then
+  systemctl enable --quiet --now "$SERVICE_MAJ.timer"
+  ok "mise à jour automatique : active (versions signées seulement)"
+else
+  systemctl disable --quiet --now "$SERVICE_MAJ.timer" >/dev/null 2>&1 || true
+  if [ "$MAJ_AUTO" = "1" ]; then alerte "mise à jour automatique impossible : ce serveur ne fournit pas de clé de vérification"
+  else ok "mise à jour automatique : désactivée (--maj-auto pour la rétablir)"; fi
+fi
 
 # ── 6. Le code de vérification ───────────────────────────────────────────────
 dire "Vérification"

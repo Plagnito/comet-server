@@ -1,6 +1,6 @@
 {
   "name": "comet",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "author": "Plagnito",
   "description": "Crymios — suite de productivité native (mail E2EE, calendrier, contacts, tâches, notes)",
@@ -37,6 +37,7 @@
     },
     "files": [
       "desktop/**/*",
+      "relais-courrier/src/*.js",
       "package.json",
       "!**/node_modules/{utp-native,fd-lock,bufferutil,utf-8-validate,node-datachannel}/**"
     ],
@@ -73,5 +74,11 @@
       "artifactName": "Crymios-${version}.${ext}",
       "maintainer": "Plagnito"
     }
+  },
+  "overrides": {
+    "tar": "^8.1.2",
+    "minimatch@>=7.0.0 <=11.0.7": "^11.0.10",
+    "semver@>=7.0.0 <7.8.6": "^7.8.6",
+    "plist": "^5.0.1"
   }
 }

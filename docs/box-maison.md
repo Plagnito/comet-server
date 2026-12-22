@@ -4,7 +4,7 @@
 > le 22/11 (voir « Étape 1 » et « Étape 2 : ce qui est construit » plus bas), avec le réseau local
 > et le stockage externe demandés en cours de route ; étapes 3 et 4 construites les 22 et 23/11,
 > désactivées par défaut ; étape 5 en partie faite, étape 6 à faire. Première box sur un vrai
-> Raspberry Pi le 29/11 (voir « Installation en une commande »).** Idée de Plagnito : chaque
+> Raspberry Pi le 29/11 (voir « Installation en une commande »).** Idée de départ : chaque
 > utilisateur peut installer chez lui un petit appareil (Raspberry Pi, vieux PC Windows ou
 > Linux) qui **reçoit tous ses messages**, pour que les serveurs n'aient plus à les garder.
 > Sur option, cet appareil peut aussi **relayer** pour d'autres. Décision prise en
@@ -30,7 +30,7 @@ message parte, arrive et reste secret ?*
 | Identité Ed25519 et signature | `docs/signature-auteur.md` | signe la liste des relais d'une personne ; authentifie la box auprès de ses appareils |
 | Clé certifiée | `docs/confidentialite-persistante.md` | un relais ne peut pas substituer une clé de chiffrement |
 | Fédération | `server/src/federation/PROTOCOLE.md` | modèle de requêtes signées entre machines, à reprendre pour le dépôt chez un relais |
-| Mises à jour signées | `docs/mises-a-jour-signees.md` | la box se met à jour seule, sans faire confiance au canal |
+| Mises à jour signées | `docs/mises-a-jour-signees.md` | la box se met à jour seule, sans faire confiance au canal (Linux, depuis le 08/12/2026) |
 | Serveur léger | Node + SQLite intégré | tourne déjà sur un Raspberry Pi ; l'app de bureau sait lancer un serveur local |
 
 ## Les trois rôles
@@ -126,7 +126,8 @@ Le serveur ne gardant plus de copie, **perdre la box c'est perdre le courrier**.
   local.
 - **Linux** : un script d'installation, avec service systemd.
 - **Appairage** : la box affiche un QR code, le téléphone le scanne. La box se met ensuite à
-  jour seule (mises à jour signées).
+  jour seule (mises à jour signées : fait sous Linux le 08/12/2026, voir « Mise à jour
+  automatique signée » ; pas encore sous Windows).
 
 ## Ce que ce n'est pas (à dire tel quel)
 
@@ -209,7 +210,7 @@ du HTML (servi en fichier, jamais en page).
 
 ## Étape 2 : ce qui est construit (22/11/2026)
 
-Trois demandes de Plagnito le même jour : le canal chiffré appareil ↔ box (l'étape 2 prévue),
+Trois demandes le même jour : le canal chiffré appareil ↔ box (l'étape 2 prévue),
 **le réseau local** (« si l'utilisateur est sur le même réseau que sa box, pas d'énorme
 trajet ») et **le stockage externe** (« brancher une clé USB dessus », pour les entreprises
 comme pour les particuliers).
@@ -358,6 +359,11 @@ Comet (Paramètres → Confidentialité → Box maison) affiche, avec le jeton :
   amovibles, pas de relance en boucle sur un jeton refusé), puis affiche le code de
   vérification. Relancé, il **met la box à jour** ; `--desinstaller` retire tout sauf les
   données (le courrier peut n'exister que là).
+- Il pose aussi la **mise à jour automatique signée** (08/12/2026) : la clé publique de
+  publication dans `/etc/comet-box/cle-maj.pem`, et le minuteur `comet-box-maj.timer` qui,
+  environ une fois par heure, n'installe une nouvelle version que si la construction du dépôt
+  l'a signée. Détail et limites dans `docs/mises-a-jour-signees.md` ; `--sans-maj-auto` la
+  désactive.
 - **Page de la box** : `http://<nom>.local:4799/` (même port que le canal du réseau local)
   affiche le code de vérification, l'état de la connexion, l'emplacement des données et la
   version. Rien de confidentiel : le code se calcule à partir de clés publiques.
@@ -388,7 +394,7 @@ du serveur (désactivé tant que la box n'a pas de sauvegarde).
 
 ## Étape 3 : boîtes opaques (livraisons 1 à 3, 22/11/2026 — désactivées par défaut)
 
-**Décision de Plagnito (22/11)** : construire l'étape 3 selon la conception de la recherche
+**Décision du 22/11** : construire l'étape 3 selon la conception de la recherche
 ECLIPSE-16 (PR de recherche #34), tester sur le vrai serveur, mais **derrière une option
 désactivée** : rien ne change en production tant qu'elle n'est pas activée, et la contre-
 expertise demandée par la recherche peut se faire sur du vrai code.
@@ -813,6 +819,82 @@ débordait la pile au-delà de ~120 000 octets ; il procède désormais par tran
 **Reste à faire :**
 - « tout le monde » (étape 6).
 
+## Partager un fichier depuis sa box (03/12/2026)
+
+Un fichier qu'on veut partager n'a pas à être hébergé par le serveur : il peut rester chez
+soi, sur sa box, et se télécharger depuis elle.
+
+- **Chiffré sur l'appareil.** `client/src/fichiers-box.js` tire une clé AES-GCM 256 pour le
+  fichier, le découpe en morceaux de 1 Mio et chiffre chacun. Le nom et le type sont chiffrés
+  dans un en-tête. Chaque morceau est lié à son numéro et au nombre total (données associées) :
+  un morceau interverti, retiré ou altéré fait échouer le déchiffrement, et la taille finale
+  est comparée à celle de l'en-tête chiffré.
+- **Gardé par la box.** `server/box/fichiers.js` range les morceaux chiffrés dans
+  `<données>/fichiers/<id>/`, avec une échéance (7 jours par défaut, 90 au plus), un plafond par
+  fichier (`COMET_BOX_FICHIER_MAX`, 4 Gio) et un plafond total (`COMET_BOX_FICHIERS_QUOTA`,
+  50 Gio). Un envoi abandonné est effacé au bout d'un jour.
+- **Transmis par le central, qui ne garde rien.** `server/src/routes/box-fichiers.js` passe les
+  morceaux par le tunnel : le propriétaire écrit, liste et retire par des routes authentifiées
+  (marquées `proprietaire` pour la box) ; un lien public ne peut que lire un fichier complet et
+  non échu.
+- **La clé dans le fragment.** Le lien a la forme `/f/<relais>/<id>#<clé>` : un navigateur
+  n'envoie jamais ce qui suit `#`, ni au central ni à la box.
+
+Ce que chacun voit : la box connaît la taille, l'échéance et le nombre de téléchargements ; le
+central voit passer des morceaux chiffrés et l'adresse IP de qui télécharge. Box éteinte : le
+lien répond « réessayez plus tard ». Le téléchargement se fait en mémoire dans le navigateur :
+au-delà de quelques centaines de mégaoctets, un ordinateur est plus à l'aise qu'un téléphone.
+
+## Le panneau d'administration de la box (07/12/2026)
+
+Paramètres → Confidentialité → Box maison → « Administration de la box », une fois la box
+vérifiée et le canal ouvert. Tout passe par le canal chiffré de bout en bout (opérations
+`systeme:*`, `quotas:*`, `invitation:modifier`) : le serveur central ne voit ni les mesures ni
+les réglages. Le code vit dans `server/box/systeme.js` (mesures et contrôles, qui ne modifient
+rien) et `client/src/components/box/AdministrationBox.jsx`.
+
+- **Santé** : température des capteurs du noyau Linux (Raspberry Pi, mini-PC) avec une courbe
+  des dernières 24 h (une mesure toutes les 5 min, en mémoire : rien n'est écrit sur la carte
+  SD) ; sous-tension et bridage du Raspberry Pi (`vcgencmd get_throttled`) ; charge du
+  processeur, mémoire, place libre sur le support, durée de fonctionnement, modèle et versions.
+  Sous Windows et macOS, aucune source de température fiable sans droits administrateur :
+  l'interface le dit au lieu d'afficher un chiffre inventé.
+- **Intégrité** : relecture de la base (`quick_check`, ou `integrity_check` page par page pour
+  le contrôle complet) ; écriture, `fsync` et relecture d'un fichier d'essai de 4 Mo sur le
+  support, avec les débits (une carte SD fatiguée accepte l'écriture et rend autre chose) ;
+  chaque objet du dépôt comparé à l'empreinte notée à son arrivée, et chaque boîte à son
+  compteur de place ; chaque morceau des fichiers partagés présent à la bonne taille ; l'écart
+  d'horloge avec le serveur (au-delà de 2 minutes, les codes à usage unique et les échéances
+  se dérèglent) ; l'âge et la lisibilité de la dernière sauvegarde. Le dernier résultat est
+  gardé et réaffiché.
+- **Réglages** : période de la relève de secours (1 à 60 min), fréquence des sauvegardes
+  automatiques (6 à 168 h), nombre de sauvegardes gardées (1 à 60), seuil d'alerte de
+  température (inscrite au journal, au plus une fois par heure), affichage ou non de la page
+  locale sur le réseau de la maison, redémarrage du programme. Les valeurs vivent dans
+  `box_etat` : elles survivent aux redémarrages et suivent la base sur un support externe.
+- **Journal** : les derniers événements de la box (adresses masquées).
+
+### Quotas des invités : un plafond chacun, ou un espace commun
+
+Au-dessus de la liste des invitations, le propriétaire choisit :
+
+- **Un plafond par invité** (par défaut) : chaque invitation garde le sien, modifiable à tout
+  moment dans la liste (50 Mo à 10 Go). Le nouveau plafond vaut aussi pour les boîtes déjà
+  ouvertes : chaque boîte reçoit le sien à sa création, et sans ce recalage, relever le
+  plafond d'un invité ne servait à rien tant qu'il n'ouvrait pas de nouvelle boîte (défaut
+  trouvé par le test en écrivant la fonction).
+- **Un espace commun à tous** : un seul total pour tous les invités, quelle que soit
+  l'invitation ; le plafond propre de chacun ne compte plus. Un espace commun plus petit que
+  ce qu'occupent déjà les invités n'efface rien : ils relèvent et vident encore, mais plus
+  rien n'entre tant qu'on n'est pas repassé dessous.
+
+La place du courrier du propriétaire reste à part (« Place réservée au courrier », plus haut).
+
+### Gardé pour plus tard
+
+Les essais de débit (la box tient-elle des conférences de plus en plus lourdes ?) et la box
+comme passerelle du réseau de la maison : un chantier à part, noté le 07/12/2026.
+
 ## Relecture de l'interface face à ECLIPSE-16 (23/11/2026)
 
 La recherche (PR #34) demandait une relecture de l'interface avant toute activation. Elle a été
@@ -889,3 +971,33 @@ relecture ne remplace pas. Rien de ce qui précède n'est une promesse d'anonyma
 **Réglé à l'étape 2** : le canal appareil ↔ box est le protocole **Noise** (motif XX,
 X25519, AES-GCM, SHA-256), authentifié par l'identité Ed25519 du compte. Pas de protocole
 inventé : l'implémentation est vérifiée contre le vecteur officiel.
+
+## Installation sur Windows (chantier E1, 07/12/2026)
+
+Le PC qui reste allumé peut faire office de box. Dans PowerShell, **sans droits
+d'administrateur** (la commande est affichée avec le jeton dans Paramètres → Confidentialité →
+Box maison) :
+
+    & ([scriptblock]::Create((irm https://<serveur>/api/box/installer.ps1))) -Jeton cbx_…
+
+- **`GET /api/box/installer.ps1`** (public) sert `deploy/installer-box.ps1`, en UTF-8 explicite
+  (Windows PowerShell 5.1 lirait sinon les accents en Latin-1), avec l'adresse du serveur
+  écrite entre apostrophes — seulement si elle a la forme d'une adresse simple.
+- Node 22.5 ou plus récent est **demandé**, pas installé : le script dit la commande `winget`
+  à lancer plutôt que de télécharger un exécutable à la place de l'utilisateur.
+- Tout vit dans le profil : `%LOCALAPPDATA%\CrymiosBox` (`code`, `donnees`, `box.json` qui
+  porte le jeton, `box.log`). L'héritage des droits du dossier est coupé : seul ce compte (et
+  SYSTEM) peut le lire.
+- Lancement : `lancer-box.ps1`, en fenêtre cachée, relance la box dix secondes après un arrêt
+  (comme `Restart=always`), sauf jeton refusé (code 3) ou configuration absente (2). Au
+  démarrage de la session : valeur `CrymiosBox` sous `HKCU\…\Run`, sans droits d'administrateur
+  (désactivable : `-SansDemarrageAuto`).
+- Relancer la commande met la box à jour ; `-Desinstaller` retire le code et le lancement
+  automatique et **garde les données**.
+- Limite dite à l'écran : le PC ne doit pas se mettre en veille.
+
+**Vérifié** (Windows 11, PowerShell 5.1, serveur jetable) : installation complète, box connectée
+au central, page locale servie, relance après un arrêt brutal du processus, désinstallation
+qui ne laisse aucun processus et garde les données. **Pas exercé** : l'écriture de la valeur
+`Run` (l'essai a utilisé `-SansDemarrageAuto` pour ne rien laisser sur le PC), et un
+redémarrage réel de Windows.

@@ -5,7 +5,8 @@ import { joignableEnPairAPair } from '../ws.js';
 import { voit, ontEchange } from '../services/visibilite.js';
 import { versAdresseInterne, decouper, estDomaineDistant } from '../federation/config.js';
 import { resoudreDistants } from '../federation/service.js';
-import { cleSignatureValide, enveloppeSignatureValide, verifierCertificat } from '../services/signature-auteur.js';
+import { cleSignatureValide, enveloppeSignatureValide, verifierCertificat, verifierCertificatPQ } from '../services/signature-auteur.js';
+import { verifierEnveloppe, enveloppePorteGrainePQ } from '../util/kdf.js';
 import { consommer, inconnuesLocales, REPONSE_BUDGET } from '../services/sondage-annuaire.js';
 
 import { adresseEnregistree } from '../services/address-reservation.js';
@@ -126,9 +127,33 @@ router.put('/certificat-cle', authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
+// Clé post-quantique X-Wing (docs/post-quantique.md). L'appareil la tire, la certifie avec son
+// identité et scelle sa graine dans la même enveloppe que la clé RSA (enc_private_key). On
+// vérifie ici le certificat contre les clés ACTUELLES du compte, et que la nouvelle enveloppe
+// porte bien la graine : sans elle, plus aucun appareil ne saurait ouvrir ce qui lui est chiffré.
+router.put('/cle-pq', authRequired, (req, res) => {
+  const { pqPublicKey, certPq, encPrivateKey } = req.body || {};
+  const u = db.prepare('SELECT public_key, sign_public_key, pq_public_key, kdf, is_box, is_system FROM users WHERE id = ?').get(req.user.id);
+  if (!u.public_key || !u.sign_public_key || !u.kdf || u.is_box || u.is_system) {
+    return res.status(409).json({ error: 'Ce compte n’est pas prêt pour une clé post-quantique.', code: 'pq_pas_pret' });
+  }
+  if (!verifierCertificatPQ(u.sign_public_key, u.public_key, pqPublicKey, certPq)) {
+    return res.status(400).json({ error: 'Certificat de clé post-quantique invalide.', code: 'certificat_invalide' });
+  }
+  if (u.pq_public_key && u.pq_public_key !== pqPublicKey) {
+    return res.status(409).json({ error: 'Une clé post-quantique est déjà publiée pour ce compte.', code: 'cle_pq_existe' });
+  }
+  if (typeof encPrivateKey !== 'string' || encPrivateKey.length > 64000) return res.status(400).json({ error: 'Enveloppe manquante.' });
+  verifierEnveloppe(encPrivateKey, u.kdf);
+  if (!enveloppePorteGrainePQ(encPrivateKey)) return res.status(400).json({ error: 'L’enveloppe ne contient pas la clé post-quantique.', code: 'pq_manquant' });
+  db.prepare('UPDATE users SET pq_public_key = ?, cert_pq = ?, enc_private_key = ? WHERE id = ? AND public_key = ? AND sign_public_key = ?')
+    .run(pqPublicKey, certPq, encPrivateKey, req.user.id, u.public_key, u.sign_public_key);
+  res.json({ ok: true });
+});
+
 // Résolution complète des destinataires (étend listes + alias) → { email, publicKey, online }
-const CERT = 'u.sign_public_key AS sign, u.cert_cle_chiffrement AS cert, u.is_box AS box';
-const certifie = (r) => (r.box ? {} : { sign: r.sign || null, cert: r.cert || null });
+const CERT = 'u.sign_public_key AS sign, u.cert_cle_chiffrement AS cert, u.is_box AS box, u.pq_public_key AS pq, u.cert_pq AS certPq';
+const certifie = (r) => (r.box ? {} : { sign: r.sign || null, cert: r.cert || null, pq: r.pq || null, certPq: r.certPq || null });
 // Une adresse hors des domaines maison n'est PAS forcément sur un autre serveur : un compte,
 // un alias ou une liste peuvent porter une adresse pro hébergée ici (« support@acme.mail »),
 // et tout le domaine pro d'une organisation d'ici l'est aussi (une faute de frappe y reste
@@ -183,6 +208,8 @@ router.get('/recipients', authRequired, async (req, res, next) => {
         // Ce que l'appareil vérifie avant de chiffrer : l'identité qu'il a retenue doit
         // avoir signé cette clé (docs/confidentialite-persistante.md §2).
         signPublicKey: v.sign || null, certificat: v.cert || null,
+        // Clé X-Wing : l'appareil ne s'en sert que si ce certificat la relie à l'identité.
+        pqPublicKey: v.pq || null, certPq: v.certPq || null,
       })),
       ...fed.trouves,
     ],

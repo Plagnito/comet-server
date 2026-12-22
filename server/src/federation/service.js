@@ -4,10 +4,11 @@
 // pour chaque destinataire, la clé de message enveloppée par SA clé publique. Seule la clé
 // enveloppée pour les destinataires d'un serveur part chez ce serveur.
 import { randomUUID } from 'node:crypto';
-import { db, SYSTEM_EMAIL } from '../db.js';
+import { db, SYSTEM_EMAIL, colonnesContenu } from '../db.js';
 import { notifyUser } from '../ws.js';
 import { applyRules } from '../services/rules.js';
 import { suivreLivraison } from '../services/remisedirecte.js';
+import { refusTransit } from '../services/hors-serveur.js';
 import { deliverMessage } from '../services/mail.js';
 import {
   domaineLocal, federationActive, decouper, adresseFederee, DOMAINE_INTERNE, LIMITES, estDomaineDistant, DOMAINE_VALIDE,
@@ -213,7 +214,7 @@ export async function resoudreDistants(adresses) {
         for (const adresse of liste) {
           const secours = estInjoignable(e) ? depuisAttestation(adresse, domaine) : null;
           if (secours) res.trouves.push(secours);
-          else res.erreurs.push({ adresse, raison: e.message });
+          else res.erreurs.push({ adresse, raison: raisonLisible(e, domaine) });
         }
       }
     }
@@ -228,6 +229,21 @@ export async function resoudreDistants(adresses) {
 function estInjoignable(e) {
   if (e instanceof ErreurReseau) return ['reseau', 'delai'].includes(e.code);
   return e instanceof ErreurFederation && e.code === 'injoignable';
+}
+
+// Ce que lit l'utilisateur : jamais le message technique brut (« connect ECONNREFUSED
+// 127.0.0.1:4887 »), qui ne lui dit ni ce qui se passe ni quoi faire. Le détail reste
+// pour l'administrateur dans federation_envois.derniere_erreur.
+export function raisonLisible(e, domaine, { essaisEpuises = false } = {}) {
+  if (estInjoignable(e)) {
+    return essaisEpuises
+      ? `Le serveur ${domaine} n’a pas répondu pendant ${Math.round(LIMITES.essaisPendant / 3600_000)} h.`
+      : `Le serveur ${domaine} ne répond pas pour l’instant, et aucune clé récente n’a été vérifiée pour cette adresse : le message ne peut pas encore être chiffré pour elle. Réessayez quand ce serveur répondra.`;
+  }
+  // Les refus de la fédération sont rédigés pour être lus (blocage, clé changée…).
+  if (e instanceof ErreurFederation) return e.message;
+  if (e instanceof ErreurReseau) return `Échange impossible avec le serveur ${domaine} (${e.message}).`;
+  return `Échange impossible avec le serveur ${domaine}.`;
 }
 
 function retenirAttestation(adresse, domaine, enregistrement) {
@@ -290,7 +306,7 @@ export function controlerEnvoi({ expediteur, ids, encrypted, cles = {}, programm
 }
 
 export function planifierEnvoi(messageId, expediteur) {
-  const m = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+  const m = db.prepare(`SELECT *, ${colonnesContenu('messages', { strict: true })} FROM messages WHERE id = ?`).get(messageId);
   if (!m) return 0;
   const dest = db.prepare(
     'SELECT r.kind, u.id, u.email, u.distant_domaine AS domaine FROM recipients r JOIN users u ON u.id = r.user_id WHERE r.message_id = ? ORDER BY r.id',
@@ -404,7 +420,7 @@ async function essayer(e) {
     const tentatives = e.tentatives + 1;
     if (Date.now() - e.cree_le > LIMITES.essaisPendant || (err instanceof ErreurFederation && err.code === 'bloque')) {
       finir('echec', err.message);
-      nonRemis(e.expediteur_id, destinataires, err.message);
+      nonRemis(e.expediteur_id, destinataires, raisonLisible(err, e.domaine, { essaisEpuises: true }));
       return;
     }
     db.prepare('UPDATE federation_envois SET tentatives = ?, prochain_essai = ?, derniere_erreur = ? WHERE id = ?')
@@ -455,7 +471,12 @@ export function recevoirLivraison(emetteur, c) {
         refuses.push(nouvelle ? { adresse: p.adresse, raison: `a déménagé : ${nouvelle}`, nouvelle } : { adresse: p.adresse, raison: 'compte inconnu' });
       }
       else if (!chaine(k, 2000)) refuses.push({ adresse: p.adresse, raison: 'clé de message manquante' });
-      else acceptes.push({ adresse: p.adresse, user: u, kind, cle: k });
+      else {
+        // L7 : boîte qui doit vivre hors du serveur et n'est plus relevée, ou transit plein.
+        const transit = refusTransit(u.id, String(ch.ciphertext).length);
+        if (transit) refuses.push({ adresse: p.adresse, raison: transit.message });
+        else acceptes.push({ adresse: p.adresse, user: u, kind, cle: k });
+      }
     }
   }
 

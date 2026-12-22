@@ -34,9 +34,12 @@ export function runReminderTick() {
         deliverMessage({
           senderId: sys.id,
           to: [...recipients],
-          subject: `Rappel : ${e.title}`,
+          // Événement chiffré : le serveur n'en connaît que l'heure ; le titre se lit dans l'agenda.
+          subject: e.chiffre ? `Rappel : un événement à ${fmtWhen(e.starts_at, e.all_day)}` : `Rappel : ${e.title}`,
           body:
-            `« ${e.title} » commence dans ${humanDelay(e.reminder_minutes)}.\n\n` +
+            (e.chiffre
+              ? `Un événement de votre agenda commence dans ${humanDelay(e.reminder_minutes)}. Son titre est chiffré : ouvrez l'agenda pour le lire.\n\n`
+              : `« ${e.title} » commence dans ${humanDelay(e.reminder_minutes)}.\n\n`) +
             `Quand : ${fmtWhen(e.starts_at, e.all_day)}\n` +
             (e.location ? `Où : ${e.location}\n` : '') +
             (e.description ? `\n${e.description}\n` : '') +

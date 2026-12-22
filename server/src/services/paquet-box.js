@@ -1,8 +1,8 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, sep, dirname } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { localCommit } from './updater.js';
+import { fichiersDeLaBox, VERSION_BOX } from './contenu-box.js';
 
 /**
  * Le paquet d'installation de la box maison, servi par le central lui-même.
@@ -12,29 +12,12 @@ import { localCommit } from './updater.js';
  * sien. Et il ne le remet qu'à une box appairée (jeton cbx_) : le code du dépôt ne devient pas
  * public pour autant.
  *
- * Contenu : ce que `server/box/index.js` exécute réellement (le serveur de courrier, sa base,
- * le canal Noise) — pas les tests, pas les données, pas les secrets, pas `node_modules`
- * (l'installateur fait `npm ci` sur la box, pour son processeur à elle).
+ * Ce qu'il contient est défini dans services/contenu-box.js, que la construction automatique
+ * lit aussi pour signer la liste : une box ne s'en remet pas à cette archive sans la signature
+ * (server/box/maj-signee.js).
  */
 const RACINE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const INCLUS = ['server/package.json', 'server/package-lock.json', 'server/src', 'server/box', 'client/src/noise.js', 'client/src/hpke.js', 'client/src/depot.js'];
-// Jamais dans le paquet, même s'ils traînaient dans un dossier inclus.
-const EXCLU = /(^|\/)(node_modules|data|test|\.env[^/]*)(\/|$)/;
-
-function fichiers() {
-  const out = [];
-  const parcourir = (rel) => {
-    const abs = join(RACINE, rel);
-    const st = statSync(abs);
-    if (st.isDirectory()) {
-      for (const n of readdirSync(abs).sort()) parcourir(`${rel}/${n}`);
-    } else if (st.isFile() && !EXCLU.test(rel)) {
-      out.push({ chemin: rel.split(sep).join('/'), octets: readFileSync(abs), mode: 0o644 });
-    }
-  };
-  for (const r of INCLUS) parcourir(r);
-  return out;
-}
+const fichiers = () => fichiersDeLaBox(RACINE);
 
 // ── Tar (ustar, POSIX.1-1988) : l'en-tête de 512 octets, puis le contenu, complété à 512.
 function champOctal(n, taille) {
@@ -80,16 +63,19 @@ function tarGz(entrees) {
 
 let cache = null; // { version, octets }
 
+/** La version du code que ce central remet à ses box (son commit). */
+export const versionDuPaquet = () => localCommit() || 'dev';
+
 /** Le paquet de la box à la version du central, fabriqué une fois par version. */
 export function paquetBox() {
-  const version = localCommit() || 'dev';
+  const version = versionDuPaquet();
   if (cache && cache.version === version && version !== 'dev') return cache;
   const entrees = fichiers();
   // La box affichera cette version sur sa page locale et pourra la comparer au central.
-  entrees.push({ chemin: 'server/box/VERSION', octets: Buffer.from(`${version}\n`), mode: 0o644 });
+  entrees.push({ chemin: VERSION_BOX, octets: Buffer.from(`${version}\n`), mode: 0o644 });
   cache = { version, octets: tarGz(entrees), fichiers: entrees.length };
   return cache;
 }
 
 /** Pour les tests : la liste des chemins que contiendrait le paquet. */
-export const cheminsDuPaquet = () => fichiers().map((f) => f.chemin).concat('server/box/VERSION');
+export const cheminsDuPaquet = () => fichiers().map((f) => f.chemin).concat(VERSION_BOX);

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { voit } from '../services/visibilite.js';
+import { validerEnveloppe, vuePour, LIBELLE_CHIFFRE } from '../util/enveloppe-contenu.js';
 import { adresseEnregistree } from '../services/address-reservation.js';
 
 const router = Router();
@@ -35,7 +36,7 @@ const roomView = (id) => (id ? db.prepare('SELECT id, name, location, color FROM
 // Conflit de salle : un autre événement réserve la même salle sur un créneau qui chevauche.
 function roomConflict(roomId, startsAt, endsAt, excludeId = null) {
   if (!roomId) return null;
-  let sql = 'SELECT id, owner_id AS ownerId, title, starts_at AS startsAt, ends_at AS endsAt FROM events WHERE room_id = ? AND starts_at < ? AND ends_at > ?';
+  let sql = 'SELECT id, owner_id AS ownerId, title, chiffre, starts_at AS startsAt, ends_at AS endsAt FROM events WHERE room_id = ? AND starts_at < ? AND ends_at > ?';
   const params = [roomId, endsAt, startsAt];
   if (excludeId) { sql += ' AND id != ?'; params.push(excludeId); }
   return db.prepare(sql).get(...params) || null;
@@ -45,7 +46,8 @@ function roomConflict(roomId, startsAt, endsAt, excludeId = null) {
 // son propriétaire, comme dans /rooms/:id/bookings. Avant, le 409 le donnait à quiconque
 // tentait de réserver la même salle au même moment : lire l'agenda d'autrui à tâtons.
 export function conflitVisible(clash, meId) {
-  return { title: clash.ownerId === meId ? clash.title : 'Occupé', startsAt: clash.startsAt, endsAt: clash.endsAt };
+  const titre = clash.chiffre ? LIBELLE_CHIFFRE : clash.title; // chiffré : le serveur ne le connaît pas
+  return { title: clash.ownerId === meId ? titre : 'Occupé', startsAt: clash.startsAt, endsAt: clash.endsAt };
 }
 
 const view = (e, meId, occ = null) => {
@@ -53,6 +55,9 @@ const view = (e, meId, occ = null) => {
   const mine = invites.find((i) => i.id === meId);
   return {
     id: e.id, title: e.title, description: e.description, location: e.location,
+    // Contenu chiffré de bout en bout (titre, description, lieu) : l'appareil l'ouvre avec la
+    // clé rendue ici pour CE compte. `origine` : un événement venu d'un agenda extérieur reste en clair.
+    chiffre: vuePour(e.chiffre, meId), origine: e.origin || null,
     startsAt: occ ? occ.startsAt : e.starts_at,
     endsAt: occ ? occ.endsAt : e.ends_at,
     allDay: !!e.all_day, color: e.color,
@@ -118,7 +123,9 @@ function expand(e, meId, fromT, toT) {
       const oE = ex.ends_at || fmtLocal(new Date(occEndT));
       const sT = Date.parse(oS.replace(' ', 'T')), eT = Date.parse(oE.replace(' ', 'T'));
       if (eT >= fromT && sT <= toT) {
-        const merged = { ...e, title: ex.title ?? e.title, description: ex.description ?? e.description, location: ex.location ?? e.location, color: ex.color ?? e.color };
+        const merged = ex.chiffre
+          ? { ...e, title: '', description: '', location: '', chiffre: ex.chiffre, color: ex.color ?? e.color }
+          : { ...e, title: ex.title ?? e.title, description: ex.description ?? e.description, location: ex.location ?? e.location, color: ex.color ?? e.color };
         out.push({ ...view(merged, meId, { startsAt: oS, endsAt: oE }), isException: true, occurrenceDate: occDate });
       }
     } // ex.cancelled → on saute cette occurrence
@@ -173,16 +180,19 @@ router.get('/freebusy', (req, res) => {
 });
 
 router.post('/', (req, res) => {
-  const { title, description = '', location = '', startsAt, endsAt, allDay = false, color = '#4f46e5', invitees = [], reminderMinutes = 0, isConference = false, roomId = null } = req.body;
-  if (!title || !startsAt || !endsAt) return res.status(400).json({ error: 'Titre, début et fin requis' });
+  let { title, description = '', location = '', startsAt, endsAt, allDay = false, color = '#4f46e5', invitees = [], reminderMinutes = 0, isConference = false, roomId = null } = req.body;
+  // Chiffré : le titre est DANS l'enveloppe, le serveur n'en garde rien en clair.
+  const chiffre = req.body.chiffre ? validerEnveloppe(req.body.chiffre, { requis: [req.user.id] }) : null;
+  if (chiffre) { title = ''; description = ''; location = ''; }
+  if ((!title && !chiffre) || !startsAt || !endsAt) return res.status(400).json({ error: 'Titre, début et fin requis' });
   const reminder = Math.max(0, parseInt(reminderMinutes, 10) || 0);
   const room = roomId ? parseInt(roomId, 10) : null;
   const recurrence = RECURRENCES.includes(req.body.recurrence) ? req.body.recurrence : null;
   const recurrenceUntil = recurrence && req.body.recurrenceUntil ? String(req.body.recurrenceUntil).slice(0, 10) : null;
   const clash = roomConflict(room, startsAt, endsAt);
   if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: conflitVisible(clash, req.user.id) });
-  const info = db.prepare('INSERT INTO events (owner_id, title, description, location, starts_at, ends_at, all_day, color, reminder_minutes, is_conference, room_id, recurrence, recurrence_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(req.user.id, title, description, location, startsAt, endsAt, allDay ? 1 : 0, color, reminder, isConference ? 1 : 0, room, recurrence, recurrenceUntil);
+  const info = db.prepare('INSERT INTO events (owner_id, title, description, location, starts_at, ends_at, all_day, color, reminder_minutes, is_conference, room_id, recurrence, recurrence_until, chiffre) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(req.user.id, title, description, location, startsAt, endsAt, allDay ? 1 : 0, color, reminder, isConference ? 1 : 0, room, recurrence, recurrenceUntil, chiffre);
   setInvites(info.lastInsertRowid, invitees);
   res.status(201).json({ event: view(db.prepare('SELECT * FROM events WHERE id = ?').get(info.lastInsertRowid), req.user.id) });
 });
@@ -198,8 +208,20 @@ router.patch('/:id', (req, res) => {
     const clash = roomConflict(room, start, end, e.id);
     if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: conflitVisible(clash, req.user.id) });
   }
-  const map = { title: 'title', description: 'description', location: 'location', startsAt: 'starts_at', endsAt: 'ends_at', color: 'color' };
+  // Un événement chiffré ne redevient jamais lisible par le serveur : son contenu ne change
+  // que par une nouvelle enveloppe, et changer ses invités demande de la rechiffrer pour eux.
+  const chiffre = req.body.chiffre ? validerEnveloppe(req.body.chiffre, { requis: [e.owner_id] }) : null;
+  if (!chiffre && e.chiffre && ['title', 'description', 'location'].some((k) => k in req.body)) {
+    return res.status(400).json({ error: 'Cet événement est chiffré : son contenu se modifie depuis une application à jour.', code: 'chiffre_requis' });
+  }
+  if (!chiffre && e.chiffre && Array.isArray(req.body.invitees)) {
+    return res.status(409).json({ error: "Changer les invités d'un événement chiffré demande de le rechiffrer pour eux.", code: 'rechiffrement_requis' });
+  }
+  const map = chiffre
+    ? { startsAt: 'starts_at', endsAt: 'ends_at', color: 'color' }
+    : { title: 'title', description: 'description', location: 'location', startsAt: 'starts_at', endsAt: 'ends_at', color: 'color' };
   const sets = [], params = [];
+  if (chiffre) { sets.push("chiffre = ?, title = '', description = '', location = ''"); params.push(chiffre); }
   for (const [k, col] of Object.entries(map)) if (k in req.body) { sets.push(`${col} = ?`); params.push(req.body[k]); }
   if ('allDay' in req.body) { sets.push('all_day = ?'); params.push(req.body.allDay ? 1 : 0); }
   if ('roomId' in req.body) { sets.push('room_id = ?'); params.push(req.body.roomId ? parseInt(req.body.roomId, 10) : null); }
@@ -233,14 +255,19 @@ router.post('/:id/exception', (req, res) => {
     const clash = roomConflict(e.room_id, req.body.startsAt, req.body.endsAt, e.id);
     if (clash) return res.status(409).json({ error: 'Salle déjà réservée sur ce créneau', conflict: conflitVisible(clash, req.user.id) });
   }
-  db.prepare(`INSERT INTO event_exceptions (event_id, occ_date, cancelled, title, description, location, starts_at, ends_at, color)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  const chiffre = req.body.chiffre ? validerEnveloppe(req.body.chiffre, { requis: [e.owner_id] }) : null;
+  if (!chiffre && e.chiffre && ['title', 'description', 'location'].some((k) => req.body[k] != null)) {
+    return res.status(400).json({ error: 'Cet événement est chiffré : son contenu se modifie depuis une application à jour.', code: 'chiffre_requis' });
+  }
+  db.prepare(`INSERT INTO event_exceptions (event_id, occ_date, cancelled, title, description, location, starts_at, ends_at, color, chiffre)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(event_id, occ_date) DO UPDATE SET
                 cancelled = excluded.cancelled, title = excluded.title, description = excluded.description,
-                location = excluded.location, starts_at = excluded.starts_at, ends_at = excluded.ends_at, color = excluded.color`)
+                location = excluded.location, starts_at = excluded.starts_at, ends_at = excluded.ends_at, color = excluded.color,
+                chiffre = excluded.chiffre`)
     .run(e.id, date, req.body.cancelled ? 1 : 0,
-      req.body.title ?? null, req.body.description ?? null, req.body.location ?? null,
-      req.body.startsAt ?? null, req.body.endsAt ?? null, req.body.color ?? null);
+      chiffre ? null : req.body.title ?? null, chiffre ? null : req.body.description ?? null, chiffre ? null : req.body.location ?? null,
+      req.body.startsAt ?? null, req.body.endsAt ?? null, req.body.color ?? null, chiffre);
   res.json({ ok: true });
 });
 

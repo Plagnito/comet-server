@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import { db } from '../db.js';
+import { db, contenu } from '../db.js';
 import { authRequired } from '../auth.js';
 import { deliverMessage, parentAutorise } from '../services/mail.js';
 import { versAdresseInterne } from '../federation/config.js';
@@ -12,6 +12,7 @@ import { applyBoxRoutes } from '../services/boxroutes.js';
 import { suivreLivraison } from '../services/remisedirecte.js';
 import { apercu } from '../services/apercu.js';
 import { etatQuota } from '../services/quota.js';
+import { refusTransit } from '../services/hors-serveur.js';
 import { notifyUser } from '../ws.js';
 import { aUneBox, boxConnectee, demanderALaBox } from '../services/box.js';
 import { depotActif, inviteActif } from '../services/depot.js';
@@ -194,6 +195,8 @@ function resolveRecipients(emails = []) {
 const myKey = (messageId, userId) =>
   db.prepare('SELECT enc_key FROM message_keys WHERE message_id = ? AND user_id = ?').get(messageId, userId)?.enc_key || null;
 
+const aiOrigin = (id, label) => id ? { id, label } : null;
+
 // ── Compteurs ───────────────────────────────────────────────────────────────
 router.get('/counts', (req, res) => {
   // Les messages reportés (snooze actif) sont exclus de la boîte de réception
@@ -226,17 +229,19 @@ router.get('/', (req, res) => {
 
   let sql = `
     SELECT mi.id AS itemId, mi.folder, mi.is_read AS isRead, mi.is_starred AS isStarred, mi.snoozed_until AS snoozedUntil,
-           m.id AS messageId, m.thread_id AS threadId, m.subject, m.body, m.body_html AS bodyHtml,
+           m.id AS messageId, m.thread_id AS threadId, m.subject, ${contenu('m', 'body')} AS body, ${contenu('m', 'body_html')} AS bodyHtml,
            m.sent_at AS sentAt, m.scheduled_at AS scheduledAt,
-           m.sender_id AS senderId, m.from_email AS fromEmail, m.ext_from_name AS extFromName,
+           m.sender_id AS senderId, m.from_email AS fromEmail, m.ext_from_name AS extFromName, m.ai_source, m.ai_label,
            m.is_sent AS isSent, m.is_encrypted AS isEncrypted,
-           m.ciphertext, m.iv, m.expires_at AS expiresAt, m.burn_after_read AS burnAfterRead, mk.enc_key AS encKey
+           ${contenu('m', 'ciphertext')} AS ciphertext, m.iv, m.expires_at AS expiresAt, m.burn_after_read AS burnAfterRead, mk.enc_key AS encKey
     FROM mail_items mi
     JOIN messages m ON m.id = mi.message_id
     LEFT JOIN message_keys mk ON mk.message_id = m.id AND mk.user_id = ?
     WHERE mi.user_id = ? AND ${folderClause}
       AND (m.expires_at IS NULL OR m.expires_at > datetime('now'))`;
   const params = [req.user.id, req.user.id, ...fParams];
+  // Le corps d'un message archivé (L6) n'est pas cherché : il faudrait relire le disque lent
+  // ligne à ligne. L'objet, lui, reste cherchable.
   if (q) { sql += ' AND (LOWER(m.subject) LIKE ? OR LOWER(m.body) LIKE ?)'; params.push(`%${q}%`, `%${q}%`); }
   sql += ' ORDER BY m.sent_at DESC, m.id DESC LIMIT 200';
 
@@ -252,7 +257,7 @@ router.get('/', (req, res) => {
     return {
       itemId: r.itemId, messageId: r.messageId, threadId: r.threadId, folder: r.folder,
       isRead: !!r.isRead, isStarred: !!r.isStarred, isDraft: !r.isSent,
-      isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey,
+      isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey, aiOrigin: aiOrigin(r.ai_source, r.ai_label),
       isEphemeral: !!(r.expiresAt || r.burnAfterRead), burnAfterRead: !!r.burnAfterRead, expiresAt: r.expiresAt || null,
       subject: r.isEncrypted ? null : (r.subject || '(sans objet)'),
       snippet: r.isEncrypted ? null : snippet(r.body, r.bodyHtml),
@@ -344,11 +349,11 @@ function chargerItems(userId, ids, limite) {
   const rows = db.prepare(`
     SELECT mi.id AS itemId, mi.folder, mi.is_read AS isRead, mi.is_starred AS isStarred,
            mi.snoozed_until AS snoozedUntil, mi.assigned_to AS assignedTo,
-           m.id AS messageId, m.thread_id AS threadId, m.subject, m.body, m.body_html AS bodyHtml,
+           m.id AS messageId, m.thread_id AS threadId, m.subject, ${contenu('m', 'body', { strict: true })} AS body, ${contenu('m', 'body_html', { strict: true })} AS bodyHtml,
            m.sent_at AS sentAt,
-           m.scheduled_at AS scheduledAt, m.sender_id AS senderId, m.from_email AS fromEmail,
+           m.scheduled_at AS scheduledAt, m.sender_id AS senderId, m.from_email AS fromEmail, m.ai_source, m.ai_label,
            m.ext_from_name AS extFromName,
-           m.is_sent AS isSent, m.is_encrypted AS isEncrypted, m.ciphertext, m.iv,
+           m.is_sent AS isSent, m.is_encrypted AS isEncrypted, ${contenu('m', 'ciphertext', { strict: true })} AS ciphertext, m.iv,
            m.expires_at AS expiresAt, m.burn_after_read AS burnAfterRead, mk.enc_key AS encKey
       FROM mail_items mi
       JOIN messages m ON m.id = mi.message_id
@@ -363,7 +368,7 @@ function chargerItems(userId, ids, limite) {
     itemId: r.itemId, messageId: r.messageId, threadId: r.threadId, folder: r.folder,
     isRead: !!r.isRead, isStarred: !!r.isStarred, isDraft: !r.isSent,
     assignedTo: r.assignedTo || null,
-    isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey,
+    isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey, aiOrigin: aiOrigin(r.ai_source, r.ai_label),
     isEphemeral: !!(r.expiresAt || r.burnAfterRead), burnAfterRead: !!r.burnAfterRead,
     expiresAt: r.expiresAt || null,
     subject: r.isEncrypted ? null : (r.subject || '(sans objet)'),
@@ -390,9 +395,9 @@ export function elementsPourAppareil(userId, ids) {
   const rows = db.prepare(`
     SELECT mi.id AS itemId, mi.folder, mi.is_read AS isRead, mi.is_starred AS isStarred,
            mi.created_at AS recuLe,
-           m.id AS messageId, m.thread_id AS threadId, m.subject, m.body, m.body_html AS bodyHtml,
-           m.sent_at AS sentAt, m.sender_id AS senderId, m.from_email AS fromEmail,
-           m.ext_from_name AS extFromName, m.is_encrypted AS isEncrypted, m.ciphertext, m.iv,
+           m.id AS messageId, m.thread_id AS threadId, m.subject, ${contenu('m', 'body', { strict: true })} AS body, ${contenu('m', 'body_html', { strict: true })} AS bodyHtml,
+           m.sent_at AS sentAt, m.sender_id AS senderId, m.from_email AS fromEmail, m.ai_source, m.ai_label,
+           m.ext_from_name AS extFromName, m.is_encrypted AS isEncrypted, ${contenu('m', 'ciphertext', { strict: true })} AS ciphertext, m.iv,
            m.expires_at AS expiresAt, m.burn_after_read AS burnAfterRead, m.fed_entete AS fedEntete,
            mk.enc_key AS encKey
       FROM mail_items mi
@@ -407,7 +412,7 @@ export function elementsPourAppareil(userId, ids) {
     return {
       itemId: r.itemId, messageId: r.messageId, threadId: r.threadId, folder: r.folder,
       isRead: !!r.isRead, isStarred: !!r.isStarred, recuLe: r.recuLe,
-      isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey || null,
+      isEncrypted: !!r.isEncrypted, ciphertext: r.ciphertext, iv: r.iv, encKey: r.encKey || null, aiOrigin: aiOrigin(r.ai_source, r.ai_label),
       isEphemeral: !!(r.expiresAt || r.burnAfterRead), burnAfterRead: !!r.burnAfterRead, expiresAt: r.expiresAt || null,
       subject: r.isEncrypted ? null : (r.subject || '(sans objet)'),
       body: r.isEncrypted ? null : r.body,
@@ -436,7 +441,8 @@ router.get('/:id', (req, res) => {
   if (!item) return res.status(404).json({ error: 'Message introuvable' });
   if (!item.is_read) db.prepare('UPDATE mail_items SET is_read = 1 WHERE id = ?').run(item.id);
 
-  const m = db.prepare('SELECT * FROM messages WHERE id = ?').get(item.message_id);
+  // `SELECT *` puis les colonnes de contenu relues (L6) : la dernière colonne d'un nom l'emporte.
+  const m = db.prepare(`SELECT *, ${contenu('messages', 'body', { strict: true })} AS body, ${contenu('messages', 'body_html', { strict: true })} AS body_html, ${contenu('messages', 'ciphertext', { strict: true })} AS ciphertext FROM messages WHERE id = ?`).get(item.message_id);
   if (m.expires_at && db.prepare("SELECT 1 AS e FROM messages WHERE id = ? AND expires_at <= datetime('now')").get(m.id)) {
     db.prepare('DELETE FROM messages WHERE id = ?').run(m.id);
     return res.status(404).json({ error: 'Message expiré' });
@@ -444,12 +450,13 @@ router.get('/:id', (req, res) => {
   const peers = recipientsView(m.id);
 
   const thread = db.prepare(
-    `SELECT DISTINCT m.id, m.subject, m.body, m.sent_at AS sentAt, m.sender_id AS senderId, m.from_email AS fromEmail,
-            m.ext_from_name AS extFromName, m.is_encrypted AS isEncrypted, m.ciphertext, m.iv
+    `SELECT DISTINCT m.id, m.subject, ${contenu('m', 'body', { strict: true })} AS body, m.sent_at AS sentAt, m.sender_id AS senderId, m.from_email AS fromEmail, m.ai_source, m.ai_label,
+            m.ext_from_name AS extFromName, m.is_encrypted AS isEncrypted, ${contenu('m', 'ciphertext', { strict: true })} AS ciphertext, m.iv
      FROM messages m JOIN mail_items mi ON mi.message_id = m.id AND mi.user_id = ?
      WHERE m.thread_id = ? ORDER BY m.sent_at ASC, m.id ASC`
   ).all(req.user.id, m.thread_id).map((t) => ({
     id: t.id, sentAt: t.sentAt, from: applyFrom(senderView(t.senderId), t.fromEmail, t.extFromName),
+    aiOrigin: aiOrigin(t.ai_source, t.ai_label),
     isEncrypted: !!t.isEncrypted, ciphertext: t.ciphertext, iv: t.iv, encKey: myKey(t.id, req.user.id),
     subject: t.isEncrypted ? null : t.subject, body: t.isEncrypted ? null : t.body,
   }));
@@ -458,7 +465,7 @@ router.get('/:id', (req, res) => {
     item: {
       itemId: item.id, messageId: m.id, threadId: m.thread_id, folder: item.folder,
       isRead: true, isStarred: !!item.is_starred, isDraft: !m.is_sent,
-      isEncrypted: !!m.is_encrypted, ciphertext: m.ciphertext, iv: m.iv, encKey: myKey(m.id, req.user.id),
+      isEncrypted: !!m.is_encrypted, ciphertext: m.ciphertext, iv: m.iv, encKey: myKey(m.id, req.user.id), aiOrigin: aiOrigin(m.ai_source, m.ai_label),
       isEphemeral: !!(m.expires_at || m.burn_after_read), burnAfterRead: !!m.burn_after_read, expiresAt: m.expires_at || null,
       subject: m.is_encrypted ? null : (m.subject || '(sans objet)'),
       body: m.is_encrypted ? null : m.body,
@@ -517,6 +524,23 @@ router.post('/', (req, res) => {
     throw e;
   }
   const estDistant = new Set(distants);
+
+  // L7 (services/hors-serveur.js) : un destinataire d'ici dont la boîte doit vivre hors du
+  // serveur et n'est plus relevée (ou dont le transit est plein) ne reçoit pas le message.
+  // Refusé AVANT toute écriture, avec le motif : l'expéditeur sait qu'il n'est pas arrivé.
+  {
+    const poids = String(req.body.ciphertext || '').length + String(req.body.body || '').length + String(req.body.subject || '').length;
+    const bloques = [...new Set([...toRes.ids, ...ccRes.ids])].filter((id) => !estDistant.has(id) && id !== req.user.id)
+      .map((id) => ({ id, refus: refusTransit(id, poids) })).filter((x) => x.refus);
+    if (bloques.length) {
+      const adresses = bloques.map((x) => db.prepare('SELECT email FROM users WHERE id = ?').get(x.id)?.email).filter(Boolean);
+      return res.status(409).json({
+        error: `${adresses.join(', ')} : ${bloques[0].refus.message} Retirez ce destinataire pour envoyer aux autres.`,
+        code: bloques[0].refus.code,
+        destinataires: adresses,
+      });
+    }
+  }
 
   let messageId;
   if (encrypted) {

@@ -3,6 +3,7 @@
 // à 6 chiffres. Elle ne déverrouille pas le courrier : le mot de passe le fait toujours.
 import { startRegistration, startAuthentication, browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { api } from './api.js';
+import { tr } from './i18n.js';
 
 export const passkeysPossibles = () => {
   try { return browserSupportsWebAuthn(); } catch { return false; }
@@ -24,11 +25,11 @@ export async function preuvePasskey() {
 export function messagePasskey(err) {
   const nom = err?.name || err?.cause?.name;
   if (nom === 'NotAllowedError' || err?.code === 'ERROR_CEREMONY_ABORTED') {
-    return 'La passkey n’a pas été utilisée : la demande a été annulée ou a pris trop de temps.';
+    return tr("La passkey n’a pas été utilisée : la demande a été annulée ou a pris trop de temps.");
   }
   if (nom === 'InvalidStateError' || err?.code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED') {
-    return 'Cet appareil a déjà une passkey pour ce compte.';
+    return tr("Cet appareil a déjà une passkey pour ce compte.");
   }
-  if (nom === 'SecurityError') return 'Les passkeys ne sont pas utilisables à cette adresse.';
-  return err?.message || 'La passkey n’a pas pu être utilisée.';
+  if (nom === 'SecurityError') return tr("Les passkeys ne sont pas utilisables à cette adresse.");
+  return err?.message || tr("La passkey n’a pas pu être utilisée.");
 }

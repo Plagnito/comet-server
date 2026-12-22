@@ -33,6 +33,7 @@ import { genererPaire, importerPaire, exporterSecret, hex, deHex, b64 } from './
 import { ouvrir } from './hpke.js';
 import { nouvelleBoite, INFO_OBJET, aadObjet } from './depot.js';
 import { randomChannelKey, encryptWithKeyB64, decryptWithKeyB64, wrapKeyFor, unwrapKey } from './crypto.js';
+import { tr } from './i18n.js';
 
 const td = new TextDecoder();
 const min = (x) => String(x || '').trim().toLowerCase();
@@ -52,14 +53,14 @@ export class ErreurInvite extends Error {
 
 /** Ce que chaque refus veut dire pour l'invité. La box répond 404 à tout ce qu'elle ne doit pas expliquer. */
 export function messageRefus(statut) {
-  if (statut === 0) return 'Le serveur est injoignable. Vérifiez la connexion et réessayez.';
-  if (statut === 404) return 'Invitation refusée : le code est inconnu, retiré ou échu, ou la box de votre proche n’accueille plus d’invités.';
-  if (statut === 410) return 'Cette box n’existe plus : votre proche l’a retirée ou remplacée.';
-  if (statut === 503) return 'La box de votre proche est hors ligne. Réessayez quand elle sera rallumée.';
-  if (statut === 429) return 'Trop de demandes, ou toutes les boîtes permises par l’invitation sont ouvertes. Réessayez plus tard.';
-  if (statut === 507) return 'L’espace prêté par votre proche est plein.';
-  if (statut === 409) return 'Une sauvegarde est déjà ouverte chez votre proche pour cette invitation.';
-  return `Refus inattendu (${statut}).`;
+  if (statut === 0) return tr("Le serveur est injoignable. Vérifiez la connexion et réessayez.");
+  if (statut === 404) return tr("Invitation refusée : le code est inconnu, retiré ou échu, ou la box de votre proche n’accueille plus d’invités.");
+  if (statut === 410) return tr("Cette box n’existe plus : votre proche l’a retirée ou remplacée.");
+  if (statut === 503) return tr("La box de votre proche est hors ligne. Réessayez quand elle sera rallumée.");
+  if (statut === 429) return tr("Trop de demandes, ou toutes les boîtes permises par l’invitation sont ouvertes. Réessayez plus tard.");
+  if (statut === 507) return tr("L’espace prêté par votre proche est plein.");
+  if (statut === 409) return tr("Une sauvegarde est déjà ouverte chez votre proche pour cette invitation.");
+  return tr("Refus inattendu ({statut}).", { statut });
 }
 
 async function appel(fetchImpl, methode, url, autorisation, corps) {
@@ -82,7 +83,7 @@ async function appel(fetchImpl, methode, url, autorisation, corps) {
  */
 export async function nouveauCarnet({ texte, moi, maintenant = new Date() }) {
   const { relais, code } = decoderInvitation(texte);
-  if (!min(moi).includes('@')) throw new Error('Adresse du compte inconnue.');
+  if (!min(moi).includes('@')) throw new Error(tr("Adresse du compte inconnue."));
   const p = await genererPaire();
   return {
     v: 1, moi: min(moi), relais, code,
@@ -98,9 +99,9 @@ export async function nouveauCarnet({ texte, moi, maintenant = new Date() }) {
  */
 export async function essayerInvitation(carnet, { fetchImpl = globalThis.fetch } = {}) {
   const b = await nouvelleBoite();
-  const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites`, `Invitation ${carnet.code}`, { boite: b.boite, empreintes: b.empreintes });
+  const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites`, tr("Invitation {code}", { code: carnet.code }), { boite: b.boite, empreintes: b.empreintes });
   if (!r.ok) throw new ErreurInvite(r.statut, messageRefus(r.statut));
-  await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${b.boite}`, `Gestion ${b.secrets.gestion}`);
+  await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${b.boite}`, tr("Gestion {gestion}", { gestion: b.secrets.gestion }));
 }
 
 // ── Donner un droit de dépôt ─────────────────────────────────────────────────
@@ -115,18 +116,18 @@ export async function essayerInvitation(carnet, { fetchImpl = globalThis.fetch }
  */
 export async function boitesPour(carnet, adresse, { central, creerAuCentral, fetchImpl = globalThis.fetch, maintenant = new Date() }) {
   const a = min(adresse);
-  if (!a.includes('@') || a === carnet.moi) throw new Error('Adresse invalide.');
+  if (!a.includes('@') || a === carnet.moi) throw new Error(tr("Adresse invalide."));
   let c = carnet.correspondants?.[a];
   if (!c) {
     const L = await nouvelleBoite();
     const C = await nouvelleBoite();
     // La box d'abord : c'est elle qui dit si l'invitation vaut encore.
-    const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites`, `Invitation ${carnet.code}`, { boite: L.boite, empreintes: L.empreintes });
+    const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites`, tr("Invitation {code}", { code: carnet.code }), { boite: L.boite, empreintes: L.empreintes });
     if (!r.ok) throw new ErreurInvite(r.statut, messageRefus(r.statut));
     try {
       await creerAuCentral({ boite: C.boite, empreintes: C.empreintes });
     } catch (e) {
-      await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${L.boite}`, `Gestion ${L.secrets.gestion}`);
+      await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${L.boite}`, tr("Gestion {gestion}", { gestion: L.secrets.gestion }));
       throw e;
     }
     c = { locale: { boite: L.boite, secrets: L.secrets }, centrale: { boite: C.boite, secrets: C.secrets }, creeLe: maintenant.toISOString() };
@@ -207,7 +208,7 @@ export async function relever(carnet, { central, garder, fetchImpl = globalThis.
     for (const { ou, x, base, limite } of sources) {
       let apres = '';
       for (let tour = 0; tour < TOURS_MAX; tour++) {
-        const r = await appel(fetchImpl, 'GET', `${base}/boites/${x.boite}/objets?limite=${limite}${apres ? `&apres=${encodeURIComponent(apres)}` : ''}`, `Lecture ${x.secrets.lecture}`);
+        const r = await appel(fetchImpl, 'GET', `${base}/boites/${x.boite}/objets?limite=${limite}${apres ? `&apres=${encodeURIComponent(apres)}` : ''}`, tr("Lecture {lecture}", { lecture: x.secrets.lecture }));
         if (!r.ok) { erreurs.push({ adresse, ou, statut: r.statut }); break; }
         const objets = Array.isArray(r.corps?.objets) ? r.corps.objets : [];
         for (const o of objets) {
@@ -218,7 +219,7 @@ export async function relever(carnet, { central, garder, fetchImpl = globalThis.
           } else ecartes++;
           // Gardé (ou écarté) : on peut effacer. Un échec ici n'est pas grave, l'objet reviendra
           // à la prochaine relève et `garder` le reconnaîtra.
-          await appel(fetchImpl, 'DELETE', `${base}/boites/${x.boite}/objets/${o.objet}`, `Suppression ${x.secrets.suppression}`);
+          await appel(fetchImpl, 'DELETE', `${base}/boites/${x.boite}/objets/${o.objet}`, tr("Suppression {suppression}", { suppression: x.secrets.suppression }));
         }
         apres = r.corps?.curseur || apres;
         if (!r.corps?.encore || !objets.length) break;
@@ -239,14 +240,14 @@ export async function fermerTout(carnet, { central, fetchImpl = globalThis.fetch
   let fermees = 0;
   for (const c of Object.values(carnet.correspondants || {})) {
     for (const [x, base] of [[c.locale, carnet.relais], [c.centrale, `${central}/api/depot/v1`]]) {
-      const r = await appel(fetchImpl, 'DELETE', `${base}/boites/${x.boite}`, `Gestion ${x.secrets.gestion}`);
+      const r = await appel(fetchImpl, 'DELETE', `${base}/boites/${x.boite}`, tr("Gestion {gestion}", { gestion: x.secrets.gestion }));
       if (r.ok) fermees++;
     }
   }
   // La sauvegarde part avec le reste : on ne laisse pas chez le proche une copie que plus aucun
   // carnet ne saura retrouver.
   if (carnet.sauvegarde) {
-    const r = await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${carnet.sauvegarde.boite}`, `Gestion ${carnet.sauvegarde.secrets.gestion}`);
+    const r = await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${carnet.sauvegarde.boite}`, tr("Gestion {gestion}", { gestion: carnet.sauvegarde.secrets.gestion }));
     if (r.ok) fermees++;
   }
   return { fermees };
@@ -335,11 +336,11 @@ export async function ouvrirDeSauvegarde(sauvegarde, o) {
 export async function ouvrirSauvegarde(carnet, { fetchImpl = globalThis.fetch, maintenant = new Date() } = {}) {
   if (carnet.sauvegarde) return carnet;
   const b = await nouvelleBoite();
-  const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites`, `Invitation ${carnet.code}`, { boite: b.boite, empreintes: b.empreintes, garde: true });
+  const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites`, tr("Invitation {code}", { code: carnet.code }), { boite: b.boite, empreintes: b.empreintes, garde: true });
   if (!r.ok) throw new ErreurInvite(r.statut, messageRefus(r.statut));
   if (r.corps?.garde !== true) {
-    await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${b.boite}`, `Gestion ${b.secrets.gestion}`);
-    throw new ErreurInvite(501, 'La box de votre proche ne sait pas encore garder de sauvegarde : elle doit être mise à jour.');
+    await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${b.boite}`, tr("Gestion {gestion}", { gestion: b.secrets.gestion }));
+    throw new ErreurInvite(501, tr("La box de votre proche ne sait pas encore garder de sauvegarde : elle doit être mise à jour."));
   }
   const cle = hex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
   return { ...carnet, sauvegarde: { boite: b.boite, secrets: b.secrets, cle, ouverteLe: maintenant.toISOString() } };
@@ -358,7 +359,7 @@ export async function sauvegarder(carnet, messages, { fetchImpl = globalThis.fet
   for (const m of messages.slice(0, SAUVEGARDE_PAR_PASSAGE)) {
     const { objet, chiffre, taille } = await scellerPourSauvegarde(s, m);
     if (taille > SAUVEGARDE_OBJET_MAX) { tropGros.push(m.id); continue; }
-    const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites/${s.boite}/objets`, `Depot ${s.secrets.depot}`, { objet, chiffre });
+    const r = await appel(fetchImpl, 'POST', `${carnet.relais}/boites/${s.boite}/objets`, tr("Depot {depot}", { depot: s.secrets.depot }), { objet, chiffre });
     if (r.ok || r.statut === 409) { sauves.push(m.id); continue; }
     if (r.statut === 413) { tropGros.push(m.id); continue; }
     return { sauves, tropGros, statut: r.statut };
@@ -373,7 +374,7 @@ export async function effacerDeSauvegarde(carnet, ids, { fetchImpl = globalThis.
   if (!s) return { effaces: [...ids], statut: null };
   for (const id of ids.slice(0, SAUVEGARDE_PAR_PASSAGE)) {
     const objet = await objetDeSauvegarde(s, id);
-    const r = await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${s.boite}/objets/${objet}`, `Suppression ${s.secrets.suppression}`);
+    const r = await appel(fetchImpl, 'DELETE', `${carnet.relais}/boites/${s.boite}/objets/${objet}`, tr("Suppression {suppression}", { suppression: s.secrets.suppression }));
     if (!r.ok) return { effaces, statut: r.statut };
     effaces.push(id);
   }
@@ -391,7 +392,7 @@ export async function restaurerSauvegarde(carnet, { garder, apres: depuis = '', 
   let restaures = 0; let ecartes = 0; let apres = depuis || ''; let essais429 = 0;
   if (!s) return { restaures, ecartes, statut: null, curseur: apres };
   for (let tour = 0; tour < 100_000; tour++) {
-    const r = await appel(fetchImpl, 'GET', `${carnet.relais}/boites/${s.boite}/objets?limite=${LECTURE_RELAIS}${apres ? `&apres=${encodeURIComponent(apres)}` : ''}`, `Lecture ${s.secrets.lecture}`);
+    const r = await appel(fetchImpl, 'GET', `${carnet.relais}/boites/${s.boite}/objets?limite=${LECTURE_RELAIS}${apres ? `&apres=${encodeURIComponent(apres)}` : ''}`, tr("Lecture {lecture}", { lecture: s.secrets.lecture }));
     if (r.statut === 429 && essais429++ < 10) { await attendre(60_000); continue; }
     if (!r.ok) return { restaures, ecartes, statut: r.statut, curseur: apres };
     essais429 = 0;
@@ -421,6 +422,6 @@ export async function ouvrirCarnet(scelle, clePriveeCompte, moi) {
   const k = await unwrapKey(scelle.encKey, clePriveeCompte);
   const x = await decryptWithKeyB64(scelle.ciphertext, scelle.iv, k);
   const c = x?.carnet;
-  if (x?.type !== 'comet-carnet-invite/1' || !c || c.v !== 1 || c.moi !== min(moi)) throw new Error('Ce carnet n’est pas celui de ce compte.');
+  if (x?.type !== 'comet-carnet-invite/1' || !c || c.v !== 1 || c.moi !== min(moi)) throw new Error(tr("Ce carnet n’est pas celui de ce compte."));
   return c;
 }

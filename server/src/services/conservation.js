@@ -1,5 +1,5 @@
 import { existsSync, rmSync } from 'node:fs';
-import { db } from '../db.js';
+import { db, contenu } from '../db.js';
 import { notifyUser } from '../ws.js';
 
 /**
@@ -112,7 +112,7 @@ export function exporter(userId, { tout = false, dansJours = PREAVIS_JOURS, apre
   const taille = Math.min(Math.max(Number(limite) || 100, 1), 200);
   const filtreDate = tout ? '' : `AND datetime(mi.created_at) <= datetime(${horloge(now)}, ?, ?)`;
   const lignes = db.prepare(`
-    SELECT mi.id AS itemId, mi.folder, m.id AS messageId, m.sent_at AS sentAt, m.ciphertext, m.iv,
+    SELECT mi.id AS itemId, mi.folder, m.id AS messageId, m.sent_at AS sentAt, ${contenu('m', 'ciphertext', { strict: true })} AS ciphertext, m.iv,
            mk.enc_key AS encKey, u.email AS fromEmail, u.display_name AS fromName,
            m.from_email AS fromEmailAffiche
       FROM mail_items mi

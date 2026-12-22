@@ -2,6 +2,12 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { isOnline, onlineUserIds } from '../ws.js';
+import { activite } from '../services/activite.js';
+import { flux } from '../services/trafic.js';
+import { localCommit } from '../services/updater.js';
+import { volumes, courrierLent, maintenirVolumes, limiteOrganisation, usageOrganisation, reglerLimiteOrganisation, UPLOAD_LIMITS, limiteCompte, limiteTotale, reglerLimiteCompte } from '../services/attachment-storage.js';
+import { estEntrepriseCrymios } from '../services/entreprises.js';
+import { lisible } from '../services/quota.js';
 
 const router = Router();
 router.use(authRequired);
@@ -11,6 +17,16 @@ router.use((req, res, next) => {
 });
 
 const count = (sql, ...p) => db.prepare(sql).get(...p)?.n ?? 0;
+
+// Ce que fait ce serveur : connexions sortantes, requêtes reçues, ce qu'il garde.
+router.get('/activite', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(activite({ version: localCommit() }));
+});
+
+// Données reçues et envoyées, par heure (jours <= 2) ou par jour : ?jours=1|7|30.
+router.get('/trafic', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(flux(req.query.jours));
+});
 
 // ── Journal des actions d'administration ────────────────────────────────────
 // Accorder les droits d'administration ou supprimer un compte se fait avec la seule
@@ -114,6 +130,96 @@ router.delete('/users/:id', (req, res) => {
     return res.status(500).json({ error: 'Suppression impossible', code: 'delete_failed' });
   }
   res.json({ ok: true });
+});
+
+// ── Volumes de stockage des fichiers (docs/stockage-et-fichiers.md, lot 1) ──────
+// Disques rapides qui reçoivent tout, disques lents qui reçoivent ce qu'on ne lit plus.
+const repondreErreur = (res, e) => {
+  if (e?.expose) return res.status(e.status || 400).json({ error: e.message, code: e.code });
+  if (e instanceof SyntaxError) return res.status(400).json({ error: 'Réglage des volumes illisible', code: 'volumes_invalides' });
+  throw e;
+};
+// L6 : l'état rendu porte aussi le courrier archivé sur les disques lents.
+const etatVolumes = (etat = volumes.etat()) => ({ ...etat, courrier: courrierLent.etat() });
+router.get('/volumes', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(etatVolumes());
+});
+router.put('/volumes', (req, res) => {
+  try {
+    const etat = volumes.enregistrer(req.body);
+    journaliser(req, 'volumes:regler', null, `${etat.volumes.map((v) => `${v.id}:${v.type}`).join(',')} courrier:${etat.courrierApresJours || 0}j`);
+    res.json(etatVolumes(etat));
+  } catch (e) { repondreErreur(res, e); }
+});
+router.post('/volumes/hierarchiser', async (req, res) => {
+  try {
+    const rapport = await maintenirVolumes();
+    journaliser(req, 'volumes:hierarchiser', null, `${rapport.deplaces} déplacé(s), ${rapport.echecs.length} échec(s), courrier ${rapport.courrier.deplaces} message(s)`);
+    res.json(rapport);
+  } catch (e) { repondreErreur(res, e); }
+});
+// Ramène dans la base principale le courrier d'un disque lent, avant de le retirer.
+router.post('/volumes/:id/rapatrier-courrier', (req, res) => {
+  try {
+    let total = 0; let r;
+    do { r = courrierLent.rapatrier(String(req.params.id)); total += r.rapatries; } while (r.rapatries > 0 && !r.echecs.length);
+    journaliser(req, 'volumes:rapatrier-courrier', null, `${req.params.id} : ${total} message(s)`);
+    res.json({ rapatries: total, echecs: r.echecs, raison: r.raison || null, etat: etatVolumes() });
+  } catch (e) { repondreErreur(res, e); }
+});
+
+// ── Organisations : place occupée et plafond commun ─────────────────────────
+// Une organisation, ici, c'est un numéro porté par des comptes (users.org_id) : une entreprise
+// créée dans Crymios ou une organisation venue d'Atlas. On liste aussi celles qui ont un
+// plafond réglé mais plus aucun membre, pour pouvoir le retirer.
+function vueOrganisation(orgId) {
+  const membres = db.prepare('SELECT COUNT(*) AS n, MAX(org_name) AS nom FROM users WHERE org_id = ? AND is_system = 0').get(orgId);
+  const limite = limiteOrganisation(orgId);
+  return {
+    id: orgId, nom: membres.nom || null, membres: membres.n,
+    origine: estEntrepriseCrymios(orgId) ? 'crymios' : 'externe',
+    utilise: usageOrganisation(orgId), limite: limite.octets, parDefaut: limite.parDefaut,
+  };
+}
+router.get('/organisations', (req, res) => {
+  const ids = db.prepare(`SELECT org_id FROM users WHERE org_id IS NOT NULL AND is_system = 0
+    UNION SELECT org_id FROM org_quota`).all().map((r) => r.org_id);
+  const organisations = ids.map(vueOrganisation).sort((a, b) => b.utilise - a.utilise || String(a.nom).localeCompare(String(b.nom)));
+  const compte = limiteCompte(); const serveur = limiteTotale();
+  res.set('Cache-Control', 'no-store').json({ organisations, parDefaut: UPLOAD_LIMITS.org,
+    parCompte: compte.octets, parCompteSource: compte.source, placeServeur: serveur.octets, placeServeurSource: serveur.source });
+});
+// Place de chaque compte. Corps : { octets: entier > 0 } ou { octets: null } (toute la place du serveur).
+router.put('/quota-compte', (req, res) => {
+  const brut = req.body?.octets;
+  if (brut !== null && typeof brut !== 'number') return res.status(400).json({ error: 'Place invalide' });
+  try {
+    const r = reglerLimiteCompte(brut);
+    journaliser(req, 'stockage:quota-compte', null, brut === null ? `toute la place du serveur (${lisible(r.octets)})` : lisible(r.octets));
+    res.json({ parCompte: r.octets, parCompteSource: r.source });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.status ? e.message : 'Réglage impossible', code: e.code });
+  }
+});
+// Corps : { octets: entier >= 0 } (0 = aucun plafond pour elle) ou { octets: null } (défaut du serveur).
+router.put('/organisations/:id/quota', (req, res) => {
+  const orgId = Number(req.params.id);
+  if (!Number.isSafeInteger(orgId)) return res.status(400).json({ error: 'Organisation invalide' });
+  const connue = db.prepare('SELECT 1 FROM users WHERE org_id = ? UNION SELECT 1 FROM org_quota WHERE org_id = ?').get(orgId, orgId);
+  if (!connue) return res.status(404).json({ error: 'Organisation inconnue' });
+  // Un nombre ou null, rien d'autre : Number('') vaut 0, et 0 veut dire « aucun plafond ».
+  const brut = req.body?.octets;
+  if (brut !== null && typeof brut !== 'number') return res.status(400).json({ error: 'Plafond invalide' });
+  const octets = brut;
+  try {
+    reglerLimiteOrganisation(orgId, octets);
+    const vue = vueOrganisation(orgId);
+    const plafond = octets === null ? `défaut du serveur (${vue.limite ? lisible(vue.limite) : 'aucun'})` : (octets === 0 ? 'aucun plafond' : lisible(octets));
+    journaliser(req, 'organisation:quota', null, `${vue.nom || `n° ${orgId}`} : ${plafond}`);
+    res.json(vue);
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.status ? e.message : 'Réglage impossible' });
+  }
 });
 
 export default router;

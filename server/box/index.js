@@ -141,7 +141,81 @@ async function demarrer() {
   }
   const lireEtat = (k) => db.prepare('SELECT v FROM box_etat WHERE k = ?').get(k)?.v ?? null;
   const ecrireEtat = (k, v) => db.prepare('INSERT INTO box_etat (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v));
-  const journal = (...a) => console.log(new Date().toISOString(), 'box :', ...a);
+  // Ce que la box fait, pour qui la laisse tourner : des compteurs depuis le démarrage et les
+  // derniers événements du journal, montrés sur la page locale. Une adresse n'y figure jamais
+  // (la page se lit sans connexion depuis tout le réseau de la maison) : elle est masquée.
+  const stats = {
+    demarreeLe: new Date().toISOString(),
+    connexionsAuCentral: 0, deconnexions: 0, relevees: 0, elementsRecus: 0, elementsRetires: 0,
+    lecturesRelayees: 0, canauxOuverts: 0, depotsRecus: 0, demandesEnEchec: 0, sauvegardes: 0,
+  };
+  const evenements = [];
+  const masquer = (t) => String(t).replace(/[^\s@<>"']+@[^\s@<>"']+/g, 'une adresse');
+  const journal = (...a) => {
+    const quand = new Date().toISOString();
+    console.log(quand, 'box :', ...a);
+    evenements.push({ quand, texte: masquer(a.map((x) => (x instanceof Error ? x.message : String(x))).join(' ')).slice(0, 300) });
+    if (evenements.length > 40) evenements.shift();
+  };
+
+  // ── Réglages techniques (Paramètres → Box maison → Administration) ─────────
+  // Gardés dans box_etat : ils survivent aux redémarrages et suivent la base sur un support
+  // externe. Une valeur absente vaut le défaut (variables d'environnement comprises).
+  const REGLAGES = {
+    releveMinutes: { cle: 'releve_minutes', min: 1, max: 60, defaut: () => Math.max(1, Math.round(RELEVE_MS / 60_000)) },
+    sauvegardeHeures: { cle: 'sauvegarde_heures', min: 6, max: 168, defaut: () => 24 },
+    sauvegardesGardees: { cle: 'sauvegardes_gardees', min: 1, max: 60, defaut: () => 7 },
+    alerteTemperature: { cle: 'alerte_temperature', min: 50, max: 95, defaut: () => 75 },
+  };
+  const reglage = (nom) => {
+    const r = REGLAGES[nom];
+    const n = Number(lireEtat(r.cle));
+    return Number.isInteger(n) && n >= r.min && n <= r.max ? n : r.defaut();
+  };
+  const pageLocaleActive = () => lireEtat('page_locale') !== '0';
+  function lireReglages() {
+    const out = { pageLocale: pageLocaleActive() };
+    for (const [nom, r] of Object.entries(REGLAGES)) out[nom] = { valeur: reglage(nom), min: r.min, max: r.max, defaut: r.defaut() };
+    return out;
+  }
+  function changerReglages(m) {
+    const changes = [];
+    for (const [nom, r] of Object.entries(REGLAGES)) {
+      if (m[nom] == null) continue;
+      const n = Number(m[nom]);
+      if (!Number.isInteger(n) || n < r.min || n > r.max) throw new Error(`Réglage « ${nom} » invalide : entre ${r.min} et ${r.max}.`);
+      ecrireEtat(r.cle, n);
+      changes.push(`${nom} = ${n}`);
+    }
+    if (m.pageLocale != null) { ecrireEtat('page_locale', m.pageLocale ? 1 : 0); changes.push(`page locale ${m.pageLocale ? 'affichée' : 'masquée'}`); }
+    if (changes.length) journal(`réglages : ${changes.join(', ')}`);
+    return lireReglages();
+  }
+
+  // Températures des dernières 24 h (une mesure toutes les 5 min), en mémoire : de quoi voir
+  // si la box chauffe la nuit ou pendant une sauvegarde, sans rien écrire sur la carte SD.
+  const systeme = await import('./systeme.js');
+  const historiqueTemp = [];
+  let derniereAlerteTemp = 0;
+  function mesurerTemperature() {
+    const capteurs = systeme.lireTemperatures();
+    if (!capteurs.length) return;
+    const max = Math.max(...capteurs.map((c) => c.celsius));
+    historiqueTemp.push({ t: new Date().toISOString(), c: max });
+    if (historiqueTemp.length > 288) historiqueTemp.shift();
+    if (max >= reglage('alerteTemperature') && Date.now() - derniereAlerteTemp > 3_600_000) {
+      derniereAlerteTemp = Date.now();
+      journal(`température élevée : ${max} °C (seuil ${reglage('alerteTemperature')} °C)`);
+    }
+  }
+  mesurerTemperature();
+  setInterval(mesurerTemperature, 5 * 60_000).unref();
+
+  // Les fichiers que le propriétaire partage depuis sa box (box/fichiers.js).
+  const moduleFichiers = await import('./fichiers.js');
+  const { MORCEAU: MORCEAU_FICHIER, SURCOUT: SURCOUT_FICHIER } = moduleFichiers;
+  const fichiers = moduleFichiers.fichiersBox({ db, dossier: DONNEES, journal, stats });
+  fichiers.purger();
 
   // Étape 4 : le relais « Ouvert à : moi seul / mes invités » (box/invites.js).
   const invites = depot ? (await import('./invites.js')).relaisInvites({
@@ -298,6 +372,7 @@ async function demarrer() {
           });
           ecrireEtat('curseur', lot.curseur);
           const n = lot.lignes?.items?.length || 0;
+          stats.relevees += 1; stats.elementsRecus += n; stats.elementsRetires += lot.supprimes?.length || 0;
           if (n || lot.supprimes?.length) journal(`${n} élément(s) reçu(s), ${lot.supprimes?.length || 0} retiré(s)`);
           if (!lot.encore || ++tour > 1000) break;
         }
@@ -699,8 +774,55 @@ async function demarrer() {
       // Étape 4 : à qui le relais de la box est ouvert, et les invitations du propriétaire.
       case 'relais:etat': {
         if (!invites) throw new Error('Dépôt opaque désactivé.');
-        return { ouvertA: invites.ouvertA(), invitations: invites.listerInvitations() };
+        return { ouvertA: invites.ouvertA(), invitations: invites.listerInvitations(), quotas: invites.quotas() };
       }
+      // Quotas des invités : un plafond par invitation, ou un espace commun à tous.
+      case 'quotas:regler': {
+        if (!invites) throw new Error('Dépôt opaque désactivé.');
+        const r = invites.reglerQuotas({ mode: m.mode, collectif: m.collectif, debitParMinute: m.debitParMinute });
+        journal(`quotas des invités : ${r.mode === 'collectif' ? `espace commun de ${Math.round(r.collectif / 1048576)} Mo` : 'un plafond par invitation'}`);
+        return r;
+      }
+      case 'invitation:modifier': {
+        if (!invites) throw new Error('Dépôt opaque désactivé.');
+        const r = invites.modifierInvitation(m.reference, { quota: m.quota, boitesMax: m.boitesMax, nom: m.nom });
+        journal(`invitation modifiée (${m.reference})`);
+        return { invitation: r };
+      }
+      // Administration : santé de l'appareil, contrôles d'intégrité, réglages techniques.
+      case 'systeme:sante':
+        return { ...(await systeme.sante({ demarreeLe: stats.demarreeLe, espace: etatPlace() })),
+          historiqueTemperature: historiqueTemp, version: VERSION, stats, evenements: [...evenements].reverse() };
+      case 'systeme:integrite': {
+        const vol = lireEtat('sauvegarde_volume');
+        const r = await systeme.verifierIntegrite({
+          db, dossier: DONNEES, racineFichiers: join(DONNEES, 'fichiers'), complet: !!m.complet,
+          morceau: MORCEAU_FICHIER, surcout: SURCOUT_FICHIER,
+          ecartHorloge: ecartAvecCentral,
+          sauvegarde: {
+            volume: vol, derniere: lireEtat('sauvegarde_derniere'), erreur: lireEtat('sauvegarde_erreur'),
+            periodeHeures: reglage('sauvegardeHeures'),
+            lireEntete: vol && stockage.volumeConnu(vol) ? () => {
+              const [plusRecente] = stockage.listerSauvegardes(vol);
+              return plusRecente ? stockage.enteteSauvegarde(vol, plusRecente.nom) : null;
+            } : null,
+          },
+        });
+        ecrireEtat('integrite_derniere', JSON.stringify(r));
+        journal(`contrôle d'intégrité${r.complet ? ' complet' : ''} : ${{ ok: 'tout est sain', attention: 'à surveiller', erreur: 'ANOMALIE' }[r.resultat]}`);
+        return r;
+      }
+      case 'systeme:derniere-integrite': {
+        try { return { resultat: JSON.parse(lireEtat('integrite_derniere') || 'null') }; } catch { return { resultat: null }; }
+      }
+      case 'systeme:reglages':
+        return lireReglages();
+      case 'systeme:regler':
+        return changerReglages(m);
+      case 'systeme:redemarrer':
+        journal('redémarrage demandé depuis le panneau.');
+        setTimeout(() => process.exit(REDEMARRER), 300);
+        return { redemarrage: true };
       case 'relais:ouvrir': {
         if (!invites) throw new Error('Dépôt opaque désactivé.');
         const r = invites.reglerOuverture(m.ouvertA);
@@ -778,12 +900,26 @@ async function demarrer() {
     }
   }
 
+  /** Écart (ms) entre l'horloge de la box et celle du central, d'après l'en-tête Date. */
+  async function ecartAvecCentral() {
+    try {
+      const avant = Date.now();
+      const r = await fetch(`${CENTRAL}/api/version`, { signal: AbortSignal.timeout(5000) });
+      const apres = Date.now();
+      const date = Date.parse(r.headers.get('date') || '');
+      if (!Number.isFinite(date)) return null;
+      // L'en-tête est à la seconde près : on compare au milieu de l'aller-retour.
+      return (avant + apres) / 2 - (date + 500);
+    } catch { return null; }
+  }
+
   async function faireSauvegarde(volume) {
     const p = proprietaire();
     try {
-      const r = await stockage.sauvegarder({ db, volume, userId: p?.id, clePublique: p?.public_key });
+      const r = await stockage.sauvegarder({ db, volume, userId: p?.id, clePublique: p?.public_key, garder: reglage('sauvegardesGardees') });
       ecrireEtat('sauvegarde_derniere', new Date().toISOString());
       db.prepare("DELETE FROM box_etat WHERE k = 'sauvegarde_erreur'").run();
+      stats.sauvegardes += 1;
       journal(`sauvegarde écrite : ${r.nom}`);
       return r;
     } catch (e) {
@@ -853,6 +989,13 @@ async function demarrer() {
       codeVerification: codeVerif,
       donnees: externe ? 'support externe' : 'sur la box',
       sauvegarde: lireEtat('sauvegarde_derniere'),
+      messagesGardes: db.prepare('SELECT COUNT(*) AS n FROM mail_items').get().n,
+      occupation: occupation(),
+      limite: limiteOctets() || null,
+      portLocal: serveurLocal?.address()?.port || null,
+      temperature: historiqueTemp.at(-1)?.c ?? null,
+      stats,
+      evenements: [...evenements].reverse(),
     };
   }
   const echapper = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -863,6 +1006,7 @@ async function demarrer() {
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
     };
     if (req.method !== 'GET') { res.writeHead(405, entetes); res.end(); return; }
+    if (!pageLocaleActive()) { res.writeHead(404, entetes); res.end(); return; }
     if (chemin === '/etat.json') {
       res.writeHead(200, { ...entetes, 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(etatLocal()));
@@ -870,6 +1014,8 @@ async function demarrer() {
     }
     if (chemin !== '/') { res.writeHead(404, entetes); res.end(); return; }
     const e = etatLocal();
+    const s = e.stats;
+    const taille = (o) => (o >= 1073741824 ? `${(o / 1073741824).toFixed(1)} Go` : o >= 1048576 ? `${(o / 1048576).toFixed(1)} Mo` : `${Math.round((o || 0) / 1024)} Ko`);
     const ligne = (t, v) => `<tr><th>${echapper(t)}</th><td>${v}</td></tr>`;
     res.writeHead(200, { ...entetes, 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -878,16 +1024,36 @@ async function demarrer() {
 h1{font-size:22px;margin:0 0 4px}p{color:#475569;line-height:1.5}.code{font:700 26px/1.4 ui-monospace,monospace;letter-spacing:2px;background:#eef2ff;
 border:1px solid #c7d2fe;border-radius:10px;padding:14px 16px;margin:12px 0;word-spacing:6px}table{border-collapse:collapse;width:100%;margin-top:18px}
 th,td{text-align:left;padding:7px 4px;border-bottom:1px solid #e2e8f0;font-size:14px}th{color:#64748b;font-weight:500;width:44%}
-.ok{color:#15803d}.ko{color:#b45309}</style></head><body>
+.ok{color:#15803d}.ko{color:#b45309}h2{font-size:16px;margin:26px 0 4px}ul{padding-left:20px;color:#334155;line-height:1.6;font-size:14px}
+.ev{padding-left:0;list-style:none;font-size:13px;color:#334155}.ev li{padding:4px 0;border-bottom:1px solid #e2e8f0}.ev time{color:#64748b;margin-right:6px;font-variant-numeric:tabular-nums}</style></head><body>
 <h1>Box maison Crymios</h1>
 <p>Code de vérification de cette box : comparez-le à celui affiché dans Crymios (Paramètres → Confidentialité → Box maison), puis confirmez dans Crymios.</p>
 <div class="code">${e.codeVerification ? echapper(e.codeVerification) : '<span class="ko" style="font-size:16px;letter-spacing:0">pas encore : la box attend l’identité de votre compte — ouvrez Crymios une fois (site ou application à jour), puis rechargez</span>'}</div>
 <table>
 ${ligne('Serveur Crymios', `${echapper(e.central)} — ${e.connecteeAuCentral ? '<span class="ok">connectée</span>' : '<span class="ko">déconnectée</span>'}`)}
 ${ligne('Données', echapper(e.donnees))}
+${e.temperature != null ? ligne('Température', `${echapper(e.temperature)} °C${e.temperature >= 80 ? ' <span class="ko">— trop chaud</span>' : e.temperature >= 70 ? ' <span class="ko">— chaud</span>' : ''}`) : ''}
 ${ligne('Dernière sauvegarde', e.sauvegarde ? echapper(new Date(e.sauvegarde).toLocaleString('fr-FR')) : 'aucune')}
 ${ligne('Version', echapper(String(e.version).slice(0, 12)))}
 </table>
+<h2>Ce que fait cette box</h2>
+<ul>
+<li>Elle ne se connecte qu’à <b>${echapper(e.central)}</b>, par une connexion sortante : rien n’est ouvert sur votre box Internet.</li>
+<li>${e.portLocal ? `Elle écoute sur le réseau de la maison (port ${e.portLocal}) : cette page, et le canal chiffré de vos appareils.` : 'Elle n’écoute pas sur le réseau de la maison.'}</li>
+<li>Elle garde <b>${e.messagesGardes}</b> message(s), soit ${echapper(taille(e.occupation))}${e.limite ? ` sur ${echapper(taille(e.limite))} autorisés` : ', sans limite fixée'}.</li>
+</ul>
+<h2>Depuis le démarrage (${echapper(new Date(s.demarreeLe).toLocaleString('fr-FR'))})</h2>
+<table>
+${ligne('Connexions au serveur', `${s.connexionsAuCentral} (coupures : ${s.deconnexions})`)}
+${ligne('Relèves du courrier', `${s.relevees} — ${s.elementsRecus} message(s) reçu(s), ${s.elementsRetires} retiré(s)`)}
+${ligne('Lectures relayées par le serveur', `${s.lecturesRelayees}${s.demandesEnEchec ? ` (${s.demandesEnEchec} en échec)` : ''}`)}
+${ligne('Canaux chiffrés ouverts par vos appareils', String(s.canauxOuverts))}
+${ligne('Dépôts reçus', String(s.depotsRecus))}
+${ligne('Fichiers partagés téléchargés', `${s.fichiersServis} (${(s.octetsFichiers / 1048576).toFixed(1)} Mo envoyés)`)}
+${ligne('Sauvegardes écrites', String(s.sauvegardes))}
+</table>
+<h2>Derniers événements</h2>
+${e.evenements.length ? `<ol class="ev">${e.evenements.map((v) => `<li><time>${echapper(new Date(v.quand).toLocaleTimeString('fr-FR'))}</time> ${echapper(v.texte)}</li>`).join('')}</ol>` : '<p>Aucun pour l’instant.</p>'}
 <p style="font-size:13px;margin-top:18px">Cette page ne montre aucun courrier : la box ne peut pas le lire, il lui arrive chiffré pour vous.</p>
 </body></html>`);
   }
@@ -929,6 +1095,7 @@ ${ligne('Version', echapper(String(e.version).slice(0, 12)))}
       if (m.type === 'pret') {
         attente = 1_000;
         connecteeAuCentral = true;
+        stats.connexionsAuCentral += 1;
         tunnelActuel = ws;
         ecrireEtat('proprietaire', m.userId);
         if (m.relais) ecrireEtat('relais', m.relais);
@@ -937,6 +1104,7 @@ ${ligne('Version', echapper(String(e.version).slice(0, 12)))}
       } else if (m.type === 'nouveau') {
         relever().catch((e) => journal('relève impossible :', e.message));
       } else if (m.type === 'canal:ouvrir') {
+        stats.canauxOuverts += 1;
         const fermer = () => { sessions.delete(m.canal); try { ws.send(JSON.stringify({ type: 'canal:fermer', canal: m.canal })); } catch { /* */ } };
         sessions.set(m.canal, nouvelleSession((t) => {
           try { ws.send(JSON.stringify({ type: 'canal:d', canal: m.canal, d: Buffer.from(t).toString('base64') })); } catch { /* */ }
@@ -949,17 +1117,24 @@ ${ligne('Version', echapper(String(e.version).slice(0, 12)))}
         // Étape 3 : un dépôt arrivé par le relais du central. La box vérifie le droit (elle seule
         // en a l'empreinte), garde l'objet, puis l'intègre. Étape 4 : les boîtes des invités
         // (création, lecture, effacement, gestion) passent par le même chemin (box/invites.js).
+        stats.depotsRecus += 1;
         const rep = invites ? invites.traiter(m) : { statut: 404, corps: { error: 'Introuvable.' } };
         if (rep.statut === 200 && (!m.op || m.op === 'deposer')) integrerDepots().catch((e) => journal('intégration impossible :', e.message));
         try { ws.send(JSON.stringify({ type: 'reponse', id: m.id, ...rep })); } catch { /* */ }
+      } else if (m.type === 'fichier') {
+        // Un fichier partagé : les morceaux envoyés par le propriétaire, ou lus par qui a le lien.
+        const rep = fichiers.traiter(m);
+        try { ws.send(JSON.stringify({ type: 'reponse', id: m.id, ...rep })); } catch { /* */ }
       } else if (m.type === 'requete') {
         // Étape 1 : lecture relayée EN CLAIR par le central (appareils sans canal chiffré).
+        stats.lecturesRelayees += 1;
         let rep;
         try {
           if (Number(m.fraicheur) > Number(lireEtat('curseur') || 0)) await relever();
           const r = await servirHttp(m, m.corps);
           rep = { type: 'reponse', id: m.id, statut: r.statut, entetes: r.entetes, corps: r.octets.toString('base64') };
         } catch (e) {
+          stats.demandesEnEchec += 1;
           journal('demande en échec :', e.message);
           rep = { type: 'reponse', id: m.id, statut: 502, entetes: { 'content-type': 'application/json' },
             corps: Buffer.from(JSON.stringify({ error: 'La box n\'a pas pu répondre.' })).toString('base64') };
@@ -970,6 +1145,7 @@ ${ligne('Version', echapper(String(e.version).slice(0, 12)))}
     ws.on('error', () => { /* la fermeture suit */ });
     ws.on('close', (code) => {
       sessions.clear();
+      if (connecteeAuCentral) stats.deconnexions += 1;
       connecteeAuCentral = false;
       if (tunnelActuel === ws) tunnelActuel = null;
       if (code === 4001) {
@@ -986,15 +1162,20 @@ ${ligne('Version', echapper(String(e.version).slice(0, 12)))}
   connecter();
   // Filet de sécurité : relève périodique, purge des messages éphémères échus que le central
   // ne peut plus effacer lui-même, et sauvegarde quotidienne si un support est choisi.
-  setInterval(() => {
+  const tour = () => {
     relever().catch((e) => journal('relève impossible :', e.message));
     integrerDepots().catch((e) => journal('dépôts : relève impossible :', e.message));
     try { purgeExpired(); } catch { /* */ }
     try { depot?.purgerDepot(); } catch { /* */ }
+    try { fichiers.purger(); } catch { /* */ }
     const vol = lireEtat('sauvegarde_volume');
     const derniere = Date.parse(lireEtat('sauvegarde_derniere') || 0) || 0;
-    if (vol && Date.now() - derniere > 24 * 3600_000) faireSauvegarde(vol).catch((e) => journal('sauvegarde impossible :', e.message));
-  }, RELEVE_MS).unref();
+    if (vol && Date.now() - derniere > reglage('sauvegardeHeures') * 3600_000) faireSauvegarde(vol).catch((e) => journal('sauvegarde impossible :', e.message));
+    // La période se relit à chaque tour : un réglage changé vaut dès le tour suivant.
+    // COMET_BOX_RELEVE_MS (tests) l'emporte quand il est plus court qu'une minute.
+    setTimeout(tour, RELEVE_MS < 60_000 ? RELEVE_MS : reglage('releveMinutes') * 60_000).unref();
+  };
+  setTimeout(tour, RELEVE_MS < 60_000 ? RELEVE_MS : reglage('releveMinutes') * 60_000).unref();
 
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { serveurInterne.close(); serveurLocal?.close(); process.exit(0); });
   journal(`démarrée (données : ${DONNEES}${externe ? ', support externe' : ''})`);

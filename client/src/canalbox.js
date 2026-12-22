@@ -17,6 +17,7 @@ import {
   PoigneeXX, CanalNoise, PROLOGUE, genererPaire, texteAppareil, texteCertificatBox,
   b64, deB64,
 } from './noise.js';
+import { tr } from './i18n.js';
 
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -44,7 +45,7 @@ function transportWebSocket({ url, token = null, WebSocketImpl = globalThis.WebS
     const ws = new WebSocketImpl(url);
     ws.binaryType = 'arraybuffer';
     let pret = !token;
-    const minuterie = setTimeout(() => { try { ws.close(); } catch { /* */ } ko(new Error('délai de connexion dépassé')); }, 8_000);
+    const minuterie = setTimeout(() => { try { ws.close(); } catch { /* */ } ko(new Error(tr("délai de connexion dépassé"))); }, 8_000);
     const t = {
       envoyer: (u8) => ws.send(u8),
       fermer: () => { try { ws.close(); } catch { /* */ } },
@@ -64,7 +65,7 @@ function transportWebSocket({ url, token = null, WebSocketImpl = globalThis.WebS
     ws.onerror = () => { /* la fermeture suit */ };
     ws.onclose = (ev) => {
       clearTimeout(minuterie);
-      if (!pret) ko(new Error(ev.code === 4404 ? 'box déconnectée' : `connexion refusée (${ev.code})`));
+      if (!pret) ko(new Error(ev.code === 4404 ? tr("box déconnectée") : tr("connexion refusée ({code})", { code: ev.code })));
       surFin(ev.code);
     };
   });
@@ -92,8 +93,8 @@ export async function ouvrirCanalBox({ cleBoxAttendue, identite, transport, WebS
 
   const terminer = (raison) => {
     if (fin) return;
-    fin = raison || 'fermé';
-    for (const p of attente.values()) p.ko(new Error(`canal fermé : ${fin}`));
+    fin = raison || tr("fermé");
+    for (const p of attente.values()) p.ko(new Error(tr("canal fermé : {fin}", { fin })));
     attente.clear();
     suiteHandshake?.ko(new Error(fin));
     for (const f of surFermeture) f(fin);
@@ -107,10 +108,10 @@ export async function ouvrirCanalBox({ cleBoxAttendue, identite, transport, WebS
     const p = attente.get(rep.id);
     if (!p) return;
     attente.delete(rep.id);
-    if (rep.ok) p.ok(rep); else p.ko(new Error(rep.erreur || 'échec'));
+    if (rep.ok) p.ok(rep); else p.ko(new Error(rep.erreur || tr("échec")));
   }
   const surTrame = (t) => { file = file.then(() => traiter(t)).catch((e) => { t2?.fermer(); terminer(e.message); }); };
-  const surFin = (code) => terminer(`transport fermé (${code})`);
+  const surFin = (code) => terminer(tr("transport fermé ({code})", { code }));
 
   t2 = transport.envoyer
     ? (transport.brancher?.({ surTrame, surFin }), transport)
@@ -121,7 +122,7 @@ export async function ouvrirCanalBox({ cleBoxAttendue, identite, transport, WebS
     t2.envoyer(await poignee.ecrire());
     await poignee.lire(await prochaineTrame());
     // La box est-elle CELLE que le compte a certifiée ? Sinon on arrête avant d'avoir rien dit.
-    if (b64(poignee.rs) !== cleBoxAttendue) throw new Error('la clé de la box ne correspond pas à celle certifiée');
+    if (b64(poignee.rs) !== cleBoxAttendue) throw new Error(tr("la clé de la box ne correspond pas à celle certifiée"));
     const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texteAppareil(poignee.h))));
     t2.envoyer(await poignee.ecrire(te.encode(JSON.stringify({ identite: identite.publicKey, sig: b64(sig) }))));
     canal = new CanalNoise(await poignee.scinder());
@@ -136,10 +137,10 @@ export async function ouvrirCanalBox({ cleBoxAttendue, identite, transport, WebS
   // d'arrivée, et une trame doublée par une autre serait refusée (canal fermé).
   let fileEnvoi = Promise.resolve();
   async function requete(op, params = {}, delaiMs = 20_000) {
-    if (fin) throw new Error(`canal fermé : ${fin}`);
+    if (fin) throw new Error(tr("canal fermé : {fin}", { fin }));
     const id = ++numero;
     const promesse = new Promise((ok, ko) => {
-      const m = setTimeout(() => { attente.delete(id); ko(new Error('la box ne répond pas')); }, delaiMs);
+      const m = setTimeout(() => { attente.delete(id); ko(new Error(tr("la box ne répond pas"))); }, delaiMs);
       attente.set(id, { ok: (r) => { clearTimeout(m); ok(r); }, ko: (e) => { clearTimeout(m); ko(e); } });
     });
     const message = te.encode(JSON.stringify({ id, op, ...params }));
@@ -158,7 +159,7 @@ export async function ouvrirCanalBox({ cleBoxAttendue, identite, transport, WebS
       if (brut) { try { donnees = JSON.parse(brut); } catch { donnees = brut; } }
       return { statut: r.statut, donnees };
     },
-    fermer: () => { t2.fermer(); terminer('fermé'); },
+    fermer: () => { t2.fermer(); terminer(tr("fermé")); },
     surFermeture: (f) => { surFermeture.add(f); return () => surFermeture.delete(f); },
     get ferme() { return !!fin; },
   };

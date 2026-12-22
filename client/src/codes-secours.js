@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Les codes de secours de la double authentification : les copier, ou les enregistrer dans un
 // fichier texte. Ils ne sont affichés qu'une fois (le serveur n'en garde que l'empreinte) :
 // sans copie, un code perdu de vue est perdu.
@@ -5,13 +6,13 @@
 /** Le contenu du fichier : de quoi reconnaître le compte et savoir quoi en faire. */
 export function texteCodesSecours(codes, compte) {
   return [
-    'Crymios — codes de secours',
+    tr("Crymios — codes de secours"),
     compte ? `Compte : ${compte}` : null,
-    `Créés le ${new Date().toLocaleDateString()}`,
+    tr("Créés le {v1}", { v1: new Date().toLocaleDateString() }),
     '',
-    'Chacun de ces codes remplace une fois le code à 6 chiffres de votre application',
-    'd’authentification. Gardez ce fichier en lieu sûr, de préférence ailleurs que sur cet',
-    'appareil. De nouveaux codes remplacent tous les anciens.',
+    tr("Chacun de ces codes remplace une fois le code à 6 chiffres de votre application"),
+    tr("d’authentification. Gardez ce fichier en lieu sûr, de préférence ailleurs que sur cet"),
+    tr("appareil. De nouveaux codes remplacent tous les anciens."),
     '',
     ...codes,
     '',

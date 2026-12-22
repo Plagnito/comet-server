@@ -1,0 +1,5 @@
+{
+  "client": "d4a988e7c2c43f765a7ee5a06141777b",
+  "portees": ["zone.read", "dns.write", "zone-settings.write", "email-routing-rule.write", "workers-scripts.admin"],
+  "public": false
+}

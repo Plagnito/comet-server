@@ -1,14 +1,17 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { api, getToken, setToken } from './api.js';
 import { utiliserPasskey } from './passkey.js';
 import {
   generateKeyPair, exportPublicKey, wrapPrivateKey, unwrapPrivateKey, normalizeEmail,
   nouveauKdf, kdfAcceptable, deriverCles, envelopperClePriveeV2, deballerClePriveeV2,
   creerIdentiteSignature, ouvrirIdentiteSignature, certifierCle, verifierCertificat,
+  clePubliquePQ, creerClePQ, ouvrirGrainePQ, certifierClePQ, noterMaClePQ, oublierClesPQ, memeCleRsa,
 } from './crypto.js';
 import { verifierForceMotDePasse } from './motdepasse.js';
+import { migrerClesVersPQ } from './migration-pq.js';
 import { chargeConnexion, kdfPourDeverrouiller } from './session-cles.js';
 import { variantes } from './domaines.js';
+import { tr, langue } from './i18n.js';
 
 const AuthCtx = createContext(null);
 export const useAuth = () => useContext(AuthCtx);
@@ -40,10 +43,10 @@ async function parametresConnexion(email) {
     if (e?.status !== 404) throw e;
   }
   if (kdf && !kdfAcceptable(kdf)) {
-    throw new Error('Paramètres de connexion refusés : ils affaibliraient la protection de votre mot de passe.');
+    throw new Error(tr("Paramètres de connexion refusés : ils affaibliraient la protection de votre mot de passe."));
   }
   if (!kdf && kdfEpingle(email)) {
-    throw new Error('Ce serveur propose l’ancienne connexion à un compte déjà protégé : elle lui enverrait votre mot de passe. Connexion refusée par sécurité.');
+    throw new Error(tr("Ce serveur propose l’ancienne connexion à un compte déjà protégé : elle lui enverrait votre mot de passe. Connexion refusée par sécurité."));
   }
   return kdf;
 }
@@ -55,6 +58,10 @@ export function AuthProvider({ children }) {
   // Paramètres KDF v2 du compte connecté (null = ancien mode). Servent à transformer un
   // mot de passe ressaisi en preuve (2FA, réinitialisation) sans l'envoyer.
   const [kdfCompte, setKdfCompte] = useState(null);
+  // Clé dérivée du mot de passe (non exportable, en mémoire seulement) : elle re-scelle
+  // l'enveloppe quand la clé post-quantique s'y ajoute (docs/post-quantique.md).
+  const cleEnveloppe = useRef(null);
+  const migrationPq = useRef(null); // la clé privée pour laquelle la migration a déjà été lancée
   // Identité de signature de l'auteur (docs/signature-auteur.md) : ouverte dès que la clé
   // privée est déverrouillée, créée et publiée si le compte n'en a pas encore. Sans elle,
   // les messages partent non signés — jamais bloqués.
@@ -72,17 +79,23 @@ export function AuthProvider({ children }) {
     let actif = true;
     (async () => {
       const me = await api.get('/auth/me');
-      const cleRsa = me.user?.publicKey || null;
+      // La clé de chiffrement que le serveur annonce pour nous n'est certifiée (ci-dessous,
+      // et pour la clé X-Wing) que si c'est VRAIMENT la nôtre : sinon cet appareil signerait
+      // lui-même la clé qu'un serveur malveillant aurait mise à notre place.
+      const cleRsa = me.user?.publicKey && (await memeCleRsa(privateKey, me.user.publicKey)) ? me.user.publicKey : null;
+      if (me.user?.publicKey && !cleRsa) console.warn('Le serveur annonce pour ce compte une clé de chiffrement qui ne correspond pas à la clé privée : elle ne sera pas certifiée.');
       let id;
       if (me.signPublicKey && me.encSignKey) id = await ouvrirIdentiteSignature(me.encSignKey, privateKey, me.signPublicKey);
       else {
         const neuve = await creerIdentiteSignature(privateKey);
         try {
+          const certificat = cleRsa ? await certifierCle(neuve, cleRsa) : null;
           await api.post('/users/cle-signature', {
-            publicKey: neuve.publicKey, enveloppe: neuve.enveloppe,
-            ...(cleRsa ? { certificat: await certifierCle(neuve, cleRsa) } : {}),
+            publicKey: neuve.publicKey, enveloppe: neuve.enveloppe, ...(certificat ? { certificat } : {}),
           });
-          return neuve;
+          // On continue : la clé post-quantique se pose dès cette première ouverture.
+          id = neuve;
+          me.certificatCle = certificat;
         } catch (e) {
           // Un autre appareil vient de publier la sienne : c'est elle qui fait foi.
           if (e?.data?.code === 'cle_signature_existe' && e.data.encSignKey) id = await ouvrirIdentiteSignature(e.data.encSignKey, privateKey, e.data.signPublicKey);
@@ -96,6 +109,19 @@ export function AuthProvider({ children }) {
         try { await api.put('/users/certificat-cle', { certificat: await certifierCle(id, cleRsa) }); }
         catch (e) { console.warn('Certificat de clé non publié', e); }
       }
+      // Clé post-quantique X-Wing : posée par le premier appareil à jour qui ouvre le compte.
+      // Un échec (réseau, serveur ancien) laisse le compte sur RSA ; on réessaiera.
+      try {
+        await preparerClePQ(id, cleRsa, me);
+        // Étape 2 : les clés des contenus déjà stockés passent en X-Wing, en arrière-plan,
+        // une fois par ouverture. Rien ne bloque l'interface ; ce qui reste sera repris.
+        if (clePubliquePQ(privateKey) && migrationPq.current !== privateKey) {
+          migrationPq.current = privateKey;
+          migrerClesVersPQ({ privateKey, cleRsa })
+            .then((r) => { if (r.faits || r.echecs) console.info(`Post-quantique : ${r.faits} clé(s) ré-enveloppée(s), ${r.echecs} laissée(s) telle(s) quelle(s).`); })
+            .catch((e) => console.warn('Post-quantique : migration reportée', e));
+        }
+      } catch (e) { console.warn('Clé post-quantique non publiée', e); }
       return id;
     })().then((id) => { if (actif) setSignIdentity(id); })
       .catch((e) => { if (actif) setSignErreur(String(e?.message || e)); });
@@ -105,11 +131,38 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     try { localStorage.removeItem(PRIV_CACHE); sessionStorage.removeItem(PRIV_CACHE); } catch {}
     setLoading(false);
-    const expired = () => { setUser(null); setPrivateKey(null); };
+    const expired = () => { setUser(null); setPrivateKey(null); cleEnveloppe.current = null; oublierClesPQ(); };
     window.addEventListener('comet:auth-expired', expired);
     return () => window.removeEventListener('comet:auth-expired', expired);
   }, []);
 
+
+  // Clé X-Wing du compte (docs/post-quantique.md). Si l'enveloppe ouverte à la connexion la
+  // portait, elle est déjà rattachée à la clé privée ; sinon on relit l'enveloppe actuelle (un
+  // autre appareil l'a peut-être créée entre-temps), et seulement à défaut on en tire une.
+  async function preparerClePQ(id, cleRsa, me) {
+    const wk = cleEnveloppe.current;
+    if (!cleRsa || !privateKey || !me?.kdf) return;
+    if (!clePubliquePQ(privateKey) && wk && me.encPrivateKey) await ouvrirGrainePQ(me.encPrivateKey, wk, privateKey);
+    if (!clePubliquePQ(privateKey)) {
+      if (!wk) return; // sans la clé du mot de passe, impossible de sceller une graine neuve
+      creerClePQ(privateKey);
+    }
+    const pq = clePubliquePQ(privateKey);
+    if (me.user?.pqPublicKey !== pq && wk) {
+      try {
+        await api.put('/users/cle-pq', {
+          pqPublicKey: pq, certPq: await certifierClePQ(id, cleRsa, pq), encPrivateKey: await envelopperClePriveeV2(privateKey, wk),
+        });
+      } catch (e) {
+        if (e?.data?.code !== 'cle_pq_existe') throw e;
+        // Un autre appareil a publié la sienne juste avant : c'est elle qui fait foi.
+        const m2 = await api.get('/auth/me');
+        await ouvrirGrainePQ(m2.encPrivateKey, wk, privateKey);
+      }
+    }
+    noterMaClePQ(cleRsa, privateKey);
+  }
 
   // Ancien compte → connexion protégée, juste après une connexion réussie à l'ancienne.
   // Au mieux : un échec (réseau, serveur ancien) laisse le compte tel quel, la connexion
@@ -123,6 +176,8 @@ export function AuthProvider({ children }) {
         currentPassword: password, kdf, authKey: c.authKey, encPrivateKey: await envelopperClePriveeV2(priv, c.wrapKey),
       });
       epinglerKdf(u.email);
+      // Le compte est désormais protégé : sa clé post-quantique peut être scellée dès maintenant.
+      cleEnveloppe.current = c.wrapKey;
       return r?.kdf || kdf;
     } catch (e) {
       console.warn('Connexion protégée : migration reportée —', e?.message || e);
@@ -142,6 +197,7 @@ export function AuthProvider({ children }) {
     let kdf = await kdfPourDeverrouiller(r, () => api.get('/auth/me'));
     if (kdf) {
       const c = cles || await deriverCles(password, kdf);
+      cleEnveloppe.current = c.wrapKey;
       if (encPrivateKey) {
         try { priv = await deballerClePriveeV2(encPrivateKey, c.wrapKey); } catch { throw new Error(MSG_MDP_INCORRECT); }
       } else {
@@ -223,7 +279,8 @@ export function AuthProvider({ children }) {
     const kp = await generateKeyPair();
     const publicKey = await exportPublicKey(kp);
     const encPrivateKey = await envelopperClePriveeV2(kp.privateKey, c.wrapKey);
-    const r = await api.post('/auth/register', { email, displayName, password: c.authKey, kdf, publicKey, encPrivateKey, bootstrapToken, protocole: 2 });
+    cleEnveloppe.current = c.wrapKey;
+    const r = await api.post('/auth/register', { email, displayName, password: c.authKey, kdf, publicKey, encPrivateKey, bootstrapToken, protocole: 2, langue });
     setToken(r.token);
     epinglerKdf(email);
     setKdfCompte(kdf);
@@ -250,6 +307,7 @@ export function AuthProvider({ children }) {
       newPassword: c.authKey, kdf, publicKey, encPrivateKey, currentPassword: preuve, currentCode, confirm,
     });
     if (r.token) setToken(r.token);
+    cleEnveloppe.current = c.wrapKey;
     setKdfCompte(kdf);
     setPrivateKey(kp.privateKey);
     if (r.user) { epinglerKdf(r.user.email); setUser(r.user); }
@@ -264,6 +322,8 @@ export function AuthProvider({ children }) {
     setPrivateKey(null);
     setKdfCompte(null);
     setNouveauCompte(null);
+    cleEnveloppe.current = null;
+    oublierClesPQ();
   };
   const acceptSession = (r) => { if (r.token) setToken(r.token); if (r.user) setUser(r.user); };
   const finirNouveauCompte = () => setNouveauCompte(null);

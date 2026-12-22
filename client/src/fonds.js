@@ -13,11 +13,12 @@ import horizon from './assets/fonds/voie-lactee-horizon.webp';
 import horizonVignette from './assets/fonds/voie-lactee-horizon-vignette.webp';
 import diagonale from './assets/fonds/voie-lactee-diagonale.webp';
 import diagonaleVignette from './assets/fonds/voie-lactee-diagonale-vignette.webp';
+import { tr } from './i18n.js';
 
 export const FONDS = [
-  { id: 'voie-lactee-bleue', nom: 'Voie lactée, nuit bleue', url: bleue, vignette: bleueVignette },
-  { id: 'voie-lactee-horizon', nom: 'Voie lactée, à l’horizon', url: horizon, vignette: horizonVignette },
-  { id: 'voie-lactee-diagonale', nom: 'Voie lactée, en diagonale', url: diagonale, vignette: diagonaleVignette },
+  { id: 'voie-lactee-bleue', nom: tr("Voie lactée, nuit bleue"), url: bleue, vignette: bleueVignette },
+  { id: 'voie-lactee-horizon', nom: tr("Voie lactée, à l’horizon"), url: horizon, vignette: horizonVignette },
+  { id: 'voie-lactee-diagonale', nom: tr("Voie lactée, en diagonale"), url: diagonale, vignette: diagonaleVignette },
 ];
 
 const CLE_CHOIX = 'comet.fond';        // 'alterner' (défaut) | id d'un fond | 'perso' | 'aucun'
@@ -89,10 +90,10 @@ export const effacerImagePerso = () => transaction('readwrite', (s) => s.delete(
 
 /** Réduit l'image choisie (2560 px au plus) et la garde sur l'appareil. Rend le Blob gardé. */
 export async function enregistrerImagePerso(fichier) {
-  if (!fichier || !/^image\//.test(fichier.type)) throw new Error('Choisissez une image (JPEG, PNG, WebP…).');
-  if (fichier.size > IMAGE_MAX_OCTETS) throw new Error('Image trop lourde (25 Mo au plus).');
+  if (!fichier || !/^image\//.test(fichier.type)) throw new Error(tr("Choisissez une image (JPEG, PNG, WebP…)."));
+  if (fichier.size > IMAGE_MAX_OCTETS) throw new Error(tr("Image trop lourde (25 Mo au plus)."));
   let bitmap;
-  try { bitmap = await createImageBitmap(fichier); } catch { throw new Error('Cette image ne peut pas être lue.'); }
+  try { bitmap = await createImageBitmap(fichier); } catch { throw new Error(tr("Cette image ne peut pas être lue.")); }
   const echelle = Math.min(1, COTE_MAX / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * echelle);
@@ -100,7 +101,7 @@ export async function enregistrerImagePerso(fichier) {
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close?.();
   const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.86));
-  if (!blob) throw new Error('Cette image ne peut pas être enregistrée.');
+  if (!blob) throw new Error(tr("Cette image ne peut pas être enregistrée."));
   await transaction('readwrite', (s) => s.put(blob, 'perso'));
   return blob;
 }

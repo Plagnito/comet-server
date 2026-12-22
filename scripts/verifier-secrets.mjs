@@ -6,6 +6,7 @@
 // rapport : il ne doit pas devenir lui-même une fuite. Une exception se déclare dans
 // EXCEPTIONS, avec sa raison ; elle doit rester courte.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,6 +29,13 @@ const EXEMPLE = /^(?:["']?)(?:|changeme|change[-_ ]?me|changez[-_ ]?moi.*|x+|\.\
 // Exceptions déclarées : chemin → raison.
 export const EXCEPTIONS = new Map([
   ['scripts/verifier-secrets.mjs', 'le script décrit les motifs qu’il cherche'],
+]);
+
+// Les deux identités TLS autosignées de mx.test servent au test de rotation SMTP.
+// Toute modification des octets de ces fixtures repasse au contrôle.
+const FIXTURES_TLS = new Map([
+  ['server/test/fixtures/smtp-tls/a.key', '4a7855d411d636c9940e803fece39d79c8c3d76900a963921a7398146a5a022f'],
+  ['server/test/fixtures/smtp-tls/b.key', '6d51601d5bab8c30e812653dd5ad2a0979137f414397792d67bbc4ac7f4858ea'],
 ]);
 
 const masquer = (s) => (s.length <= 8 ? '****' : `${s.slice(0, 4)}…${s.slice(-2)} (${s.length} caractères)`);
@@ -59,7 +67,10 @@ export function verifierDepot(racine) {
     if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
     const brut = readFileSync(chemin);
     if (brut.subarray(0, 8000).includes(0)) continue; // binaire
-    for (const t of chercherSecrets(brut.toString('utf8'), f)) resultats.push({ fichier: f, ...t });
+    const texte = brut.toString('utf8');
+    const empreinte = FIXTURES_TLS.get(f);
+    if (empreinte && createHash('sha256').update(texte.replace(/\r\n/g, '\n')).digest('hex') === empreinte) continue;
+    for (const t of chercherSecrets(texte, f)) resultats.push({ fichier: f, ...t });
   }
   return resultats;
 }

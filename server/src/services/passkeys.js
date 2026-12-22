@@ -5,10 +5,10 @@
 // le courrier. La clé privée reste scellée par le mot de passe (KDF v2) ; une passkey qui
 // la déverrouillerait demande l'extension PRF (étape 2).
 //
-// Pourquoi le TOTP reste obligatoire pour en ajouter une : l'application Android ne sait
-// pas encore utiliser une passkey (Crymios Entreprise, l'autre client concerné, est retiré). Un compte protégé par une passkey
-// SEULE ne pourrait plus s'y connecter. Tant qu'elles ne savent pas, la passkey s'ajoute au
-// code, elle ne le remplace pas (cf. routes/auth.js, /2fa/disable refusé s'il en reste).
+// Pourquoi le TOTP reste obligatoire pour en ajouter une : une app Android d'avant les passkeys,
+// ou un téléphone qui n'a pas de quoi s'en servir (Android 13 et avant), ne connaît que le code.
+// Un compte protégé par une passkey SEULE ne pourrait plus s'y connecter. La passkey s'ajoute
+// donc au code, elle ne le remplace pas (cf. routes/auth.js, /2fa/disable refusé s'il en reste).
 //
 // Une passkey est liée à un nom de domaine (le « rpID »). Il est déduit de l'adresse publique
 // de la requête (COMET_BASE_URL et COMET_AUTRES_ADRESSES, cf. util/adresse-publique.js) : une
@@ -22,6 +22,7 @@ import {
 import { db } from '../db.js';
 import { JWT_SECRET } from '../config.js';
 import { baseUrl } from '../util/adresse-publique.js';
+import { originesAndroid } from './app-android.js';
 import { AppError } from '../util/errors.js';
 
 const DUREE_DEFI = 5 * 60_000;
@@ -75,6 +76,11 @@ export function partieConfiante(req) {
   const u = new URL(baseUrl(req));
   return { origine: u.origin, rpID: u.hostname };
 }
+
+// Les origines admises pour un défi : l'adresse du serveur sous laquelle il a été demandé, et les
+// applications Android déclarées (cf. services/app-android.js). Le domaine (rpID), lui, reste
+// exactement celui du défi, d'où que vienne la réponse.
+const originesAdmises = (defi) => [defi.origine, ...originesAndroid()];
 
 // Identifiant opaque de l'utilisateur, remis à l'authentificateur : stable (une nouvelle
 // passkey remplace l'ancienne sur le même appareil au lieu de s'y ajouter) et sans rien
@@ -142,7 +148,7 @@ export async function examinerAjout(user, req, reponse) {
   let resultat;
   try {
     resultat = await verifyRegistrationResponse({
-      response: reponse, expectedChallenge: defi.challenge, expectedOrigin: defi.origine,
+      response: reponse, expectedChallenge: defi.challenge, expectedOrigin: originesAdmises(defi),
       expectedRPID: defi.rp_id, requireUserVerification: false,
     });
   } catch {
@@ -200,7 +206,7 @@ export async function examinerAssertion(userId, usage, reponse) {
   if (!passkey) return null;
   try {
     const resultat = await verifyAuthenticationResponse({
-      response: reponse, expectedChallenge: defi.challenge, expectedOrigin: defi.origine, expectedRPID: defi.rp_id,
+      response: reponse, expectedChallenge: defi.challenge, expectedOrigin: originesAdmises(defi), expectedRPID: defi.rp_id,
       credential: { id: passkey.credential_id, publicKey: Buffer.from(passkey.public_key, 'base64url'), counter: passkey.counter, transports: transports(passkey) },
       requireUserVerification: false,
     });

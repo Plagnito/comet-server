@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { encryptMessage, decryptMessage, normalizeEmail } from '../crypto.js';
 import Icon from '../components/Icon.jsx';
+import { tr } from '../i18n.js';
 
 const EMPTY = { title: '', username: '', password: '', url: '', notes: '' };
 
@@ -54,14 +55,14 @@ export default function Vault({ query }) {
   return (
     <div className="pane">
       <div className="pane-head">
-        <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="lock" size={18} /> Coffre-fort</h2>
-        <span className="meta">{entries.length} entrée(s) · chiffré</span>
-        <button className="btn" onClick={() => setEditing({ ...EMPTY })}><Icon name="plus" size={16} /> Nouvelle entrée</button>
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="lock" size={18} /> {tr("Coffre-fort")}</h2>
+        <span className="meta">{tr("{length} entrée(s) · chiffré", { length: entries.length })}</span>
+        <button className="btn" onClick={() => setEditing({ ...EMPTY })}><Icon name="plus" size={16} /> {tr("Nouvelle entrée")}</button>
       </div>
 
-      {imported > 0 && <div className="vault-import"><Icon name="check" size={15} /> {imported} mot(s) de passe importé(s) depuis l'extension.</div>}
-      {locked && <div className="empty">Vos entrées sont chiffrées et la clé n'est pas disponible. Reconnectez-vous pour y accéder.</div>}
-      {!locked && entries.length === 0 && <div className="empty">Coffre vide. Stockez vos mots de passe en toute confidentialité.</div>}
+      {imported > 0 && <div className="vault-import"><Icon name="check" size={15} /> {tr("{imported} mot(s) de passe importé(s) depuis l'extension.", { imported })}</div>}
+      {locked && <div className="empty">{tr("Vos entrées sont chiffrées et la clé n'est pas disponible. Reconnectez-vous pour y accéder.")}</div>}
+      {!locked && entries.length === 0 && <div className="empty">{tr("Coffre vide. Stockez vos mots de passe en toute confidentialité.")}</div>}
 
       <div className="contact-grid">
         {shown.map((e) => (
@@ -69,14 +70,14 @@ export default function Vault({ query }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Icon name="lock" size={16} style={{ color: 'var(--accent)' }} />
               <div className="cn" style={{ flex: 1 }}>{e.title}</div>
-              <button className="icon-btn" title="Modifier" onClick={() => setEditing(e)}><Icon name="pen" size={15} /></button>
-              <button className="icon-btn" title="Supprimer" onClick={() => del(e.id)}><Icon name="trash" size={15} /></button>
+              <button className="icon-btn" title={tr("Modifier")} onClick={() => setEditing(e)}><Icon name="pen" size={15} /></button>
+              <button className="icon-btn" title={tr("Supprimer")} onClick={() => del(e.id)}><Icon name="trash" size={15} /></button>
             </div>
             {e.username && <div className="vault-field"><span>{e.username}</span><button className="icon-btn" onClick={() => copy(e.username, 'u' + e.id)}>{copied === 'u' + e.id ? <Icon name="check" size={14} /> : <Icon name="draft" size={14} />}</button></div>}
             {e.password && (
               <div className="vault-field">
                 <span style={{ fontFamily: 'ui-monospace, monospace' }}>{reveal[e.id] ? e.password : '••••••••••'}</span>
-                <button className="icon-btn" onClick={() => setReveal((r) => ({ ...r, [e.id]: !r[e.id] }))}>{reveal[e.id] ? 'Cacher' : 'Voir'}</button>
+                <button className="icon-btn" onClick={() => setReveal((r) => ({ ...r, [e.id]: !r[e.id] }))}>{reveal[e.id] ? tr("Cacher") : tr("Voir")}</button>
                 <button className="icon-btn" onClick={() => copy(e.password, 'p' + e.id)}>{copied === 'p' + e.id ? <Icon name="check" size={14} /> : <Icon name="draft" size={14} />}</button>
               </div>
             )}
@@ -89,20 +90,20 @@ export default function Vault({ query }) {
       {editing && (
         <div className="modal-back" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) setEditing(null); }}>
           <form className="modal" onSubmit={save}>
-            <h3>{editing.id ? 'Modifier l\'entrée' : 'Nouvelle entrée'}</h3>
-            <div className="field"><label>Nom / service *</label><input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} autoFocus placeholder="Ex. Gmail, Banque…" /></div>
-            <div className="field"><label>Identifiant</label><input value={editing.username} onChange={(e) => setEditing({ ...editing, username: e.target.value })} /></div>
-            <div className="field"><label>Mot de passe</label>
+            <h3>{editing.id ? tr("Modifier l'entrée") : tr("Nouvelle entrée")}</h3>
+            <div className="field"><label>{tr("Nom / service *")}</label><input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} autoFocus placeholder={tr("Ex. Gmail, Banque…")} /></div>
+            <div className="field"><label>{tr("Identifiant")}</label><input value={editing.username} onChange={(e) => setEditing({ ...editing, username: e.target.value })} /></div>
+            <div className="field"><label>{tr("Mot de passe")}</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input style={{ flex: 1 }} value={editing.password} onChange={(e) => setEditing({ ...editing, password: e.target.value })} />
-                <button type="button" className="btn ghost" onClick={() => setEditing({ ...editing, password: genPassword() })}>Générer</button>
+                <button type="button" className="btn ghost" onClick={() => setEditing({ ...editing, password: genPassword() })}>{tr("Générer")}</button>
               </div>
             </div>
-            <div className="field"><label>URL</label><input value={editing.url} onChange={(e) => setEditing({ ...editing, url: e.target.value })} placeholder="https://…" /></div>
-            <div className="field"><label>Notes</label><textarea value={editing.notes} onChange={(e) => setEditing({ ...editing, notes: e.target.value })} style={{ minHeight: 56, resize: 'vertical' }} /></div>
+            <div className="field"><label>URL</label><input value={editing.url} onChange={(e) => setEditing({ ...editing, url: e.target.value })} placeholder={tr("https://…")} /></div>
+            <div className="field"><label>{tr("Notes")}</label><textarea value={editing.notes} onChange={(e) => setEditing({ ...editing, notes: e.target.value })} style={{ minHeight: 56, resize: 'vertical' }} /></div>
             <div className="modal-foot">
-              <button type="button" className="btn ghost" onClick={() => setEditing(null)}>Annuler</button>
-              <button className="btn">{editing.id ? 'Enregistrer' : 'Ajouter'}</button>
+              <button type="button" className="btn ghost" onClick={() => setEditing(null)}>{tr("Annuler")}</button>
+              <button className="btn">{editing.id ? tr("Enregistrer") : tr("Ajouter")}</button>
             </div>
           </form>
         </div>

@@ -1,0 +1,85 @@
+/* Mode Gestion, app de bureau (barre de titre, Fluent/Mica), suggestions. */
+/* ===== Mode Gestion : switch + bloc utilisateur compact + modules ===== */
+.mode-switch { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 3px; gap: 2px; flex-shrink: 0; }
+.ms-opt { border: none; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; padding: 5px 14px; border-radius: 999px; cursor: pointer; transition: background .15s, color .15s; }
+.ms-opt:hover { color: var(--text); }
+.ms-opt.active { background: var(--accent); color: #fff; }
+.topbar .who.compact { gap: 8px; }
+.topbar .who.compact .name { font-size: 12.5px; }
+.topbar .who.compact .mail { font-size: 10.5px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dash-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.bar-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
+.bar-lbl { flex: 0 0 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.bar-track { flex: 1; height: 8px; background: var(--surface-3); border-radius: 999px; overflow: hidden; }
+.bar-fill { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #7c3aed); border-radius: 999px; }
+.bar-val { flex: 0 0 auto; color: var(--muted); font-size: 12px; min-width: 48px; text-align: right; }
+.okr-pct { font-weight: 700; color: var(--accent); font-size: 13px; }
+.kr-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.kr-title { flex: 1; font-size: 13px; }
+.kr-row input[type=range] { flex: 0 0 160px; accent-color: var(--accent); }
+.kr-val { flex: 0 0 42px; text-align: right; font-size: 12px; color: var(--muted); }
+.proj-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.proj-card { display: flex; flex-direction: column; padding: 14px; min-height: 120px; }
+.proj-top { display: flex; align-items: center; gap: 8px; }
+.proj-dot { width: 12px; height: 12px; border-radius: 4px; flex-shrink: 0; }
+@media (max-width: 760px) { .dash-cols { grid-template-columns: 1fr; } }
+
+/* ===== Refonte native Windows : barre de titre custom + Segoe ===== */
+:root { --titlebar-h: 36px; }
+#root { display: flex; flex-direction: column; }
+.app-viewport { flex: 1; min-height: 0; }
+html.desktop body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+.titlebar { height: var(--titlebar-h); flex-shrink: 0; display: flex; align-items: center; background: var(--rail); color: #fff; -webkit-app-region: drag; user-select: none; }
+.tb-brand { display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 12.5px; font-weight: 600; color: #eef1f7; }
+.tb-spacer { flex: 1; }
+.tb-btns { display: flex; -webkit-app-region: no-drag; height: 100%; }
+.tb-btn { width: 46px; height: 100%; border: none; background: transparent; color: #c7cedb; display: grid; place-items: center; cursor: pointer; transition: background .12s, color .12s; }
+.tb-btn:hover { background: rgba(255, 255, 255, .10); color: #fff; }
+.tb-btn.close:hover { background: #e81123; color: #fff; }
+.tb-ico { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 10px; line-height: 1; }
+
+/* ===== Seconde passe Fluent / Mica (app de bureau uniquement) ===== */
+html.desktop { --radius: 8px; }
+/* Acrylique sur les surfaces flottantes (dropdown, modales, composer, panneaux) */
+.desktop .dropdown,
+.desktop .modal,
+.desktop .compose,
+.desktop .settings-modal,
+.desktop .shortcuts-modal,
+.desktop .conf-panel,
+.desktop .cmdk,
+.desktop .palette {
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+/* Barre de titre translucide → laisse transparaître le Mica derrière */
+.desktop .titlebar { background: color-mix(in srgb, var(--rail) 72%, transparent); backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); }
+/* Boutons Fluent : léger dégradé + réaction au clic */
+.desktop .btn:not(.ghost):not(.subtle):not(.block) { background-image: linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, #fff 8%), var(--accent-600)); }
+.desktop .btn:active { transform: translateY(1px); }
+/* Survol « reveal » discret + coins Win11 */
+.desktop .rail-btn:hover { background: rgba(255, 255, 255, .08); }
+.desktop input, .desktop textarea, .desktop select { border-radius: 6px; }
+.desktop .card { border-radius: 10px; }
+.desktop ::-webkit-scrollbar { width: 12px; height: 12px; }
+.desktop ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 45%, transparent); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+
+.conf-ongoing { max-width: 470px; width: 100%; margin: 18px auto 0; }
+.conf-ongoing-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px; color: var(--text); margin-bottom: 8px; }
+.conf-room-row { display: flex; align-items: center; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; }
+.crr-info { flex: 1; min-width: 0; }
+.crr-name { font-weight: 600; font-size: 14px; }
+.crr-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+.guest-join { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.guest-foot { margin-top: 16px; font-size: 12px; color: var(--muted); }
+
+/* Compose : suggestions de destinataires récents */
+.sug-recent { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 0 2px; }
+.sug-label { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-right: 2px; }
+.sug-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface-2); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; cursor: pointer; transition: border-color .15s, background .15s; }
+.sug-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+.sug-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }

@@ -15,6 +15,7 @@
 // l'archive pas à moitié. Rien de déchiffré ne repart vers le serveur (loi E2EE-COMPUTE).
 import { api, getToken } from './api.js';
 import { encryptMessage, decryptMessage, normalizeEmail, verifierContenu } from './crypto.js';
+import { tr } from './i18n.js';
 
 export const FORMAT = 'crymios-archive/1';
 export const DELAIS = [7, 30, 90, 365];
@@ -41,7 +42,7 @@ export function nomLot(date = new Date(), suffixe = Math.random().toString(36).s
 export async function fabriquerLot(enregistrements, cles) {
   const enc = await encryptMessage({ format: FORMAT, enregistrements }, cles);
   const cle = Object.values(enc.keys)[0];
-  if (!cle) throw new Error('Clé publique du compte introuvable.');
+  if (!cle) throw new Error(tr("Clé publique du compte introuvable."));
   // Pas d'adresse dans l'en-tête : qui trouve la clé ne doit pas apprendre à qui elle est.
   return te.encode(JSON.stringify({ format: FORMAT, iv: enc.iv, cle, chiffre: enc.ciphertext }));
 }
@@ -49,9 +50,9 @@ export async function fabriquerLot(enregistrements, cles) {
 /** Ouvre un lot (octets du fichier) avec la clé privée du compte. */
 export async function ouvrirLot(octets, privateKey) {
   const f = JSON.parse(td.decode(octets));
-  if (f.format !== FORMAT) throw new Error('Format d’archive inconnu.');
+  if (f.format !== FORMAT) throw new Error(tr("Format d’archive inconnu."));
   const contenu = await decryptMessage(f.chiffre, f.iv, f.cle, privateKey);
-  if (contenu.format !== FORMAT || !Array.isArray(contenu.enregistrements)) throw new Error('Lot illisible.');
+  if (contenu.format !== FORMAT || !Array.isArray(contenu.enregistrements)) throw new Error(tr("Lot illisible."));
   return contenu.enregistrements;
 }
 
@@ -70,7 +71,7 @@ async function piecesDe(item, telecharger) {
 
 async function telechargerPiece(itemId, index) {
   const r = await fetch(`/api/mail/${itemId}/attachment/${index}`, { headers: { Authorization: `Bearer ${getToken()}` } });
-  if (!r.ok) throw new Error(`pièce jointe ${index} : ${r.status}`);
+  if (!r.ok) throw new Error(tr("pièce jointe {index} : {status}", { index, status: r.status }));
   return r.arrayBuffer();
 }
 
@@ -84,8 +85,8 @@ export async function archiver({
   pont = globalThis.window?.cometDesktop?.archive, reseau = api, telecharger = telechargerPiece,
   limite = 25,
 }) {
-  if (!pont) throw new Error('L’archivage sur clé USB demande l’application de bureau.');
-  if (!privateKey || !publicKey) throw new Error('Déverrouillez d’abord votre courrier.');
+  if (!pont) throw new Error(tr("L’archivage sur clé USB demande l’application de bureau."));
+  if (!privateKey || !publicKey) throw new Error(tr("Déverrouillez d’abord votre courrier."));
   const compte = await dossierCompte(email);
   const adresse = normalizeEmail(email);
   const bilan = { archives: 0, octets: 0, lots: 0, enAttente: 0, refuses: 0, erreur: null };
@@ -109,16 +110,16 @@ export async function archiver({
         const attendu = await empreinte(octets);
         const nom = nomLot();
         const ecrit = await pont.ecrire(racine, compte, nom, octets);
-        if (ecrit.sha256 !== attendu) throw new Error('la copie relue sur la clé ne correspond pas');
+        if (ecrit.sha256 !== attendu) throw new Error(tr("la copie relue sur la clé ne correspond pas"));
         // Relire ET ouvrir : un fichier intègre mais illisible avec cette clé privée ne vaut rien.
         const relus = await ouvrirLot(await pont.lire(racine, compte, nom), privateKey);
         const ids = relus.map((e) => e.itemId);
-        if (ids.length !== enregistrements.length || !enregistrements.every((e, i) => e.itemId === ids[i])) throw new Error('le lot relu ne contient pas ce qui a été écrit');
+        if (ids.length !== enregistrements.length || !enregistrements.every((e, i) => e.itemId === ids[i])) throw new Error(tr("le lot relu ne contient pas ce qui a été écrit"));
         const o = await reseau.post('/archive/oublier', { itemIds: ids, jours });
         bilan.archives += o.oublies; bilan.refuses += o.refuses; bilan.octets += octets.byteLength; bilan.lots++;
         surProgres?.({ ...bilan });
       } catch (e) {
-        bilan.erreur = `Archivage interrompu : ${e.message || e}. Rien n’a été effacé du serveur pour ce lot.`;
+        bilan.erreur = tr("Archivage interrompu : {v1}. Rien n’a été effacé du serveur pour ce lot.", { v1: e.message || e });
         break;
       }
     }

@@ -15,10 +15,10 @@ describe('Erreurs fatales', () => {
       const source = `await import(${JSON.stringify(pathToFileURL(resolve('src/server.js')).href)}); ${trigger} setTimeout(() => console.log('SURVIVED_FATAL'), 100);`;
       const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
         env: { ...process.env, COMET_DB_PATH: join(directory, 'test.db'), COMET_SEED_DEMO: '0' },
-        encoding: 'utf8', timeout: 10_000,
+        encoding: 'utf8', timeout: 60_000, // charger tout le serveur prend 8 à 10 s sur un poste occupé
       });
       expect(result.status).toBe(1); expect(result.stderr).toContain(`[${label}]`);
       expect(result.stdout).not.toContain('SURVIVED_FATAL');
     } finally { rmSync(directory, { recursive: true, force: true }); }
-  });
+  }, 70_000);
 });

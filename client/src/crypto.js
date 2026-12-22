@@ -2,6 +2,8 @@
 // RSA-OAEP par utilisateur (clé publique en clair, clé privée enveloppée par le mot de passe).
 // Chaque message : AES-GCM aléatoire, dont la clé est enveloppée pour chaque lecteur via sa clé publique RSA.
 import { DOMAINE_NOUVEAUX } from './domaines.js';
+import { ml_kem768_x25519 as XWING } from '@noble/post-quantum/hybrid.js';
+import { tr } from './i18n.js';
 const subtle = globalThis.crypto.subtle;
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -31,6 +33,25 @@ export async function generateKeyPair() {
 }
 
 export const exportPublicKey = async (kp) => b64(await subtle.exportKey('spki', kp.publicKey));
+/**
+ * Cette clé publique (SPKI base64, telle que le serveur la donne) est-elle celle de CETTE clé
+ * privée ? Comparaison du module et de l'exposant, pas des octets : une clé écrite par un
+ * autre client (retours à la ligne dans le base64, par exemple) reste reconnue.
+ */
+export async function memeCleRsa(privateKey, spkiB64) {
+  try {
+    const { n, e } = await subtle.exportKey('jwk', privateKey);
+    const pub = await subtle.importKey('spki', ub64(String(spkiB64).replace(/\s+/g, '')), { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['encrypt']);
+    const j = await subtle.exportKey('jwk', pub);
+    return j.n === n && j.e === e;
+  } catch { return false; }
+}
+/** La clé publique RSA (SPKI base64) recalculée depuis la clé privée : sans croire le serveur. */
+export async function clePubliqueDe(privateKey) {
+  const { n, e } = await subtle.exportKey('jwk', privateKey);
+  const pub = await subtle.importKey('jwk', { kty: 'RSA', n, e, alg: 'RSA-OAEP-256', ext: true }, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['encrypt']);
+  return b64(await subtle.exportKey('spki', pub));
+}
 
 async function deriveWrapKey(password, salt) {
   const base = await subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
@@ -84,7 +105,7 @@ export function kdfAcceptable(kdf) {
  * Lève si les paramètres ne sont pas acceptables.
  */
 export async function deriverCles(password, kdf) {
-  if (!kdfAcceptable(kdf)) throw new Error('Paramètres de connexion refusés : ils affaibliraient la protection de votre mot de passe.');
+  if (!kdfAcceptable(kdf)) throw new Error(tr("Paramètres de connexion refusés : ils affaibliraient la protection de votre mot de passe."));
   const base = await subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveBits']);
   const maitre = await subtle.deriveBits({ name: 'PBKDF2', salt: ub64(kdf.salt), iterations: kdf.iter, hash: 'SHA-256' }, base, 256);
   const hk = await subtle.importKey('raw', maitre, 'HKDF', false, ['deriveBits', 'deriveKey']);
@@ -99,14 +120,136 @@ export async function envelopperClePriveeV2(privateKey, wrapKey) {
   const pkcs8 = await subtle.exportKey('pkcs8', privateKey);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD_ENVELOPPE_V2 }, wrapKey, pkcs8);
-  return JSON.stringify({ v: 2, iv: b64(iv), data: b64(data) });
+  const env = { v: 2, iv: b64(iv), data: b64(data) };
+  // La graine X-Wing voyage dans la MÊME enveloppe, scellée par la même clé du mot de passe
+  // (symétrique : un ordinateur quantique n'y change rien). Un champ en plus : un appareil
+  // ancien l'ignore et ouvre toujours la clé RSA.
+  const pq = pqDe.get(privateKey);
+  if (pq) {
+    const ivPq = crypto.getRandomValues(new Uint8Array(12));
+    env.pq = { iv: b64(ivPq), data: b64(await subtle.encrypt({ name: 'AES-GCM', iv: ivPq, additionalData: AAD_GRAINE_PQ }, wrapKey, pq.graine)) };
+  }
+  return JSON.stringify(env);
 }
 
 export async function deballerClePriveeV2(encJson, wrapKey) {
   const e = JSON.parse(encJson);
-  if (e.v !== 2) throw new Error('Enveloppe de clé privée inattendue');
+  if (e.v !== 2) throw new Error(tr("Enveloppe de clé privée inattendue"));
   const pkcs8 = await subtle.decrypt({ name: 'AES-GCM', iv: ub64(e.iv), additionalData: AAD_ENVELOPPE_V2 }, wrapKey, ub64(e.data));
-  return subtle.importKey('pkcs8', pkcs8, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['decrypt']);
+  const cle = await subtle.importKey('pkcs8', pkcs8, { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['decrypt']);
+  if (e.pq) {
+    const graine = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: ub64(e.pq.iv), additionalData: AAD_GRAINE_PQ }, wrapKey, ub64(e.pq.data)));
+    attacherClePQ(cle, graine);
+  }
+  return cle;
+}
+
+// ── Clé post-quantique (X-Wing = X25519 + ML-KEM-768, docs/post-quantique.md) ──────────
+// Chaque compte garde sa clé RSA et reçoit en plus une clé X-Wing. Quand un destinataire en
+// a une, certifiée par son identité, la clé AES d'un contenu est enveloppée pour elle et
+// non plus pour RSA : un ordinateur quantique futur qui casserait RSA n'ouvrirait pas ce qui
+// est enregistré aujourd'hui. X-Wing reste sûr tant que l'UNE de ses deux moitiés tient.
+//
+// La graine X-Wing (32 octets) est rattachée en mémoire à la clé privée RSA du compte : les
+// fonctions existantes (unwrapKey, decryptMessage) la retrouvent sans changer d'interface.
+const AAD_GRAINE_PQ = te.encode('crymios-graine-xwing-v1');
+const AAD_ENVELOPPE_XWING = te.encode('crymios-xwing-v1');
+const PREFIXE_XWING = 'xw1:';
+const pqDe = new WeakMap(); // clé privée RSA (CryptoKey) → { graine, secrete, publique }
+const pqDesDestinataires = new Map(); // clé publique RSA (base64) → clé publique X-Wing (base64)
+
+function attacherClePQ(privateKey, graine) {
+  const { secretKey, publicKey } = XWING.keygen(graine);
+  const pq = { graine, secrete: secretKey, publique: b64(publicKey) };
+  pqDe.set(privateKey, pq);
+  return pq;
+}
+
+/** La clé publique X-Wing attachée à cette clé privée, ou null. */
+export const clePubliquePQ = (privateKey) => (privateKey && pqDe.get(privateKey)?.publique) || null;
+
+/**
+ * Rattache à `privateKey` la graine X-Wing scellée dans une enveloppe v2 (celle qu'un autre
+ * appareil vient de publier, par exemple). Rend la clé publique X-Wing, ou null sans graine.
+ */
+export async function ouvrirGrainePQ(encJson, wrapKey, privateKey) {
+  let e;
+  try { e = JSON.parse(encJson); } catch { return null; }
+  if (!e?.pq) return null;
+  const graine = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: ub64(e.pq.iv), additionalData: AAD_GRAINE_PQ }, wrapKey, ub64(e.pq.data)));
+  return attacherClePQ(privateKey, graine).publique;
+}
+
+/** Tire une clé X-Wing neuve pour ce compte (à sceller ensuite avec envelopperClePriveeV2). */
+export function creerClePQ(privateKey) {
+  return attacherClePQ(privateKey, crypto.getRandomValues(new Uint8Array(32))).publique;
+}
+
+const texteCertificatPQ = (cleRsaB64, clePqB64) => `crymios-cle-pq-v1\n${cleRsaB64}\n${clePqB64}`;
+
+/** L'identité Ed25519 atteste que cette clé X-Wing va avec cette clé RSA. */
+export async function certifierClePQ(identite, cleRsaB64, clePqB64) {
+  return b64(await subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texteCertificatPQ(cleRsaB64, clePqB64))));
+}
+
+const clePqValide = (c) => { try { return typeof c === 'string' && ub64(c).length === XWING.lengths.publicKey; } catch { return false; } };
+
+/**
+ * Retient les clés X-Wing de destinataires, SEULEMENT si leur identité les a certifiées.
+ * Sans certificat valable, on reste sur RSA : le serveur pourrait sinon glisser sa propre
+ * clé X-Wing et lire. Entrées : { publicKey, pqPublicKey, certPq, signPublicKey }.
+ */
+export async function noterClesPQ(destinataires) {
+  let n = 0;
+  for (const d of destinataires || []) {
+    if (!d?.publicKey || !clePqValide(d.pqPublicKey) || !d.certPq || !cleEd25519Valide(d.signPublicKey)) continue;
+    if (await verifierEd25519(d.signPublicKey, texteCertificatPQ(d.publicKey, d.pqPublicKey), d.certPq)) {
+      pqDesDestinataires.set(d.publicKey, d.pqPublicKey);
+      n += 1;
+    }
+  }
+  return n;
+}
+
+/** Sa propre clé : connue sans certificat (elle vient de l'enveloppe ouverte ici). */
+export function noterMaClePQ(cleRsaB64, privateKey) {
+  const pq = privateKey && pqDe.get(privateKey);
+  if (cleRsaB64 && pq) pqDesDestinataires.set(cleRsaB64, pq.publique);
+}
+
+/** Le message partirait-il en X-Wing pour cette clé RSA ? (clé X-Wing certifiée retenue) */
+export const clePQConnue = (cleRsaB64) => pqDesDestinataires.has(cleRsaB64);
+
+/** Oublie les clés retenues (déconnexion). */
+export const oublierClesPQ = () => pqDesDestinataires.clear();
+
+/** Enveloppe une clé brute pour un destinataire : X-Wing s'il en a une, RSA sinon. */
+async function envelopper(raw, publicKeyB64) {
+  const pq = pqDesDestinataires.get(publicKeyB64);
+  if (pq) {
+    const { cipherText, sharedSecret } = XWING.encapsulate(ub64(pq));
+    const k = await subtle.importKey('raw', sharedSecret, 'AES-GCM', false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD_ENVELOPPE_XWING }, k, raw));
+    const tout = new Uint8Array(cipherText.length + 12 + ct.length);
+    tout.set(cipherText); tout.set(iv, cipherText.length); tout.set(ct, cipherText.length + 12);
+    return PREFIXE_XWING + b64(tout);
+  }
+  return b64(await subtle.encrypt({ name: 'RSA-OAEP' }, await importPublicKey(publicKeyB64), raw));
+}
+
+/** Ouvre une clé enveloppée, quel que soit son format (X-Wing ou RSA). Rend les octets bruts. */
+async function desenvelopper(enveloppe, privateKey) {
+  if (typeof enveloppe === 'string' && enveloppe.startsWith(PREFIXE_XWING)) {
+    const pq = pqDe.get(privateKey);
+    if (!pq) throw new Error(tr("Ce contenu est protégé par une clé post-quantique que cet appareil n’a pas."));
+    const tout = ub64(enveloppe.slice(PREFIXE_XWING.length));
+    const n = XWING.lengths.cipherText;
+    const secret = XWING.decapsulate(tout.subarray(0, n), pq.secrete);
+    const k = await subtle.importKey('raw', secret, 'AES-GCM', false, ['decrypt']);
+    return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: tout.subarray(n, n + 12), additionalData: AAD_ENVELOPPE_XWING }, k, tout.subarray(n + 12)));
+  }
+  return new Uint8Array(await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, ub64(enveloppe)));
 }
 
 const importPublicKey = (b) => subtle.importKey('spki', ub64(b), { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['encrypt']);
@@ -129,7 +272,7 @@ export async function encryptMessage(obj, pubKeysByEmail) {
   const keys = {};
   for (const [email, pub] of Object.entries(pubKeysByEmail)) {
     if (!pub) continue;
-    keys[email] = b64(await subtle.encrypt({ name: 'RSA-OAEP' }, await importPublicKey(pub), raw));
+    keys[email] = await envelopper(raw, pub);
   }
   return { ciphertext: b64(ct), iv: b64(iv), keys };
 }
@@ -140,11 +283,10 @@ export async function encryptMessage(obj, pubKeysByEmail) {
 export const randomChannelKey = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 
 export async function wrapKeyFor(keyB64, publicKeyB64) {
-  const pub = await importPublicKey(publicKeyB64);
-  return b64(await subtle.encrypt({ name: 'RSA-OAEP' }, pub, ub64(keyB64)));
+  return envelopper(ub64(keyB64), publicKeyB64);
 }
 export async function unwrapKey(wrappedB64, privateKey) {
-  return b64(await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, ub64(wrappedB64)));
+  return b64(await desenvelopper(wrappedB64, privateKey));
 }
 export async function encryptWithKeyB64(obj, keyB64) {
   const key = await subtle.importKey('raw', ub64(keyB64), 'AES-GCM', false, ['encrypt']);
@@ -209,7 +351,7 @@ export async function decryptMessageAvecCles(ciphertext, iv, encKey, cles) {
     if (!cle) continue;
     try { return await decryptMessage(ciphertext, iv, encKey, cle); } catch { /* clé suivante */ }
   }
-  throw new Error('Aucune clé de cette boîte ne déchiffre ce message');
+  throw new Error(tr("Aucune clé de cette boîte ne déchiffre ce message"));
 }
 
 // Empreinte de sécurité d'une clé publique (à comparer entre correspondants pour
@@ -223,7 +365,7 @@ export async function keyFingerprint(publicKeyB64) {
 }
 
 export async function decryptMessage(ciphertext, iv, encKey, privateKey) {
-  const raw = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, ub64(encKey));
+  const raw = await desenvelopper(encKey, privateKey);
   const aes = await subtle.importKey('raw', raw, 'AES-GCM', true, ['decrypt']);
   const pt = await subtle.decrypt({ name: 'AES-GCM', iv: ub64(iv) }, aes, ub64(ciphertext));
   return JSON.parse(td.decode(pt));
@@ -283,16 +425,16 @@ export async function creerIdentiteSignature(rsaPrivateKey) {
  */
 export async function ouvrirIdentiteSignature(enveloppe, rsaPrivateKey, publicKeyPubliee) {
   const e = JSON.parse(enveloppe);
-  if (!e || e.v !== 1) throw new Error('Enveloppe de signature inconnue.');
+  if (!e || e.v !== 1) throw new Error(tr("Enveloppe de signature inconnue."));
   const graine = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: ub64(e.iv), additionalData: AAD_CLE_SIGNATURE }, await cleSceauSignature(rsaPrivateKey), ub64(e.data)));
   const paire = await paireDepuisGraine(graine);
-  if (publicKeyPubliee && paire.publicKey !== publicKeyPubliee) throw new Error('La clé de signature publiée ne correspond pas à celle de ce compte.');
+  if (publicKeyPubliee && paire.publicKey !== publicKeyPubliee) throw new Error(tr("La clé de signature publiée ne correspond pas à celle de ce compte."));
   return { publicKey: paire.publicKey, privee: paire.privee };
 }
 
 export function lecteursCanoniques(adresses) {
   const l = [...new Set(adresses.map((a) => String(a).trim().toLowerCase()).filter(Boolean))];
-  if (l.some((a) => a.includes(',') || a.includes('\n'))) throw new Error('Adresse de lecteur invalide.');
+  if (l.some((a) => a.includes(',') || a.includes('\n'))) throw new Error(tr("Adresse de lecteur invalide."));
   return l.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 const texteASigner = (lecteurs, date, contenu) => `${ENTETE_SIGNATURE}\n${lecteurs.join(',')}\n${date}\n${contenu}`;
@@ -367,7 +509,7 @@ export function etatSignature(v, { cleAnnuaire = null, cleRetenue = null, mesAdr
 const texteCle = ({ adresse, cle, date }) => ['comet-cle-v1', String(adresse).toLowerCase(), cle, date].join('\n');
 const texteRotation = ({ domaine, nouvelle, date }) => ['comet-rotation-v1', String(domaine).toLowerCase(), nouvelle, date].join('\n');
 
-async function verifierEd25519(cleB64, texte, signatureB64) {
+export async function verifierEd25519(cleB64, texte, signatureB64) {
   try {
     const cle = await subtle.importKey('spki', ub64(cleB64), { name: 'Ed25519' }, false, ['verify']);
     return await subtle.verify({ name: 'Ed25519' }, cle, ub64(signatureB64), te.encode(texte));
@@ -478,14 +620,22 @@ export async function verifierCertificat(cleSignatureB64, cleRsaB64, certificatB
 /**
  * Avant de chiffrer : chaque clé de destinataire est-elle bien celle de la personne que
  * cet appareil connaît ? Fonction pure — `retenue(adresse)` rend l'identité retenue,
- * `certifie(adresse)` dit si l'on a déjà vu cette adresse présenter un certificat.
- * @returns {{ erreurs: string[], confirmations: string[], aRetenir: {adresse, cle, remplacer}[], certifiees: string[] }}
+ * `certifie(adresse)` dit si l'on a déjà vu cette adresse présenter un certificat,
+ * `pqVue(adresse)` (facultatif) si l'on a déjà chiffré pour elle avec une clé X-Wing certifiée.
+ * @returns {{ erreurs: string[], confirmations: string[], aRetenir: {adresse, cle, remplacer}[], certifiees: string[], pqCertifiees: string[] }}
  *   erreurs       : bloquant (certificat faux : le serveur ment sur la clé)
  *   confirmations : à faire accepter (identité changée, certificat disparu)
  *   aRetenir      : identités à mémoriser (première rencontre, ou changement accepté)
+ *   pqCertifiees  : adresses pour qui le message partira en X-Wing (à retenir comme « vues »)
+ *
+ * Perte de la clé post-quantique : un correspondant pour qui l'on chiffrait en X-Wing et dont
+ * le serveur ne présente plus de clé X-Wing certifiée (retrait, ou serveur qui la cache pour
+ * forcer RSA seul, ce qu'un ordinateur quantique futur pourrait ouvrir). Ce n'est pas bloquant
+ * — un appareil ancien ou une clé RSA remplacée le provoquent aussi — mais cela se demande.
  */
-export async function verifierClesDestinataires(destinataires, { retenue, certifie }) {
-  const erreurs = [], confirmations = [], aRetenir = [], certifiees = [];
+export async function verifierClesDestinataires(destinataires, { retenue, certifie, pqVue = () => false }) {
+  const erreurs = [], confirmations = [], aRetenir = [], certifiees = [], pqCertifiees = [];
+  const perduePQ = (email) => tr("{email} avait une clé post-quantique ; le serveur ne la présente plus (ou sans certificat valable). Ce message ne serait protégé que par RSA. Si cette personne n’a pas changé d’appareil, comparez votre numéro de sécurité.", { email });
   for (const brut of destinataires) {
     // Correspondant d'un autre serveur : l'attestation de son serveur (vérifiée avant, par
     // verifierDestinatairesFederes) fournit la clé d'identité ; le certificat voyage avec.
@@ -495,22 +645,28 @@ export async function verifierClesDestinataires(destinataires, { retenue, certif
     const connue = retenue(d.email);
     if (d.certificat && d.signPublicKey) {
       if (!(await verifierCertificat(d.signPublicKey, d.publicKey, d.certificat))) {
-        erreurs.push(`${d.email} : la clé de chiffrement fournie par le serveur n’est pas signée par son identité. Envoi bloqué.`);
+        erreurs.push(tr("{email} : la clé de chiffrement fournie par le serveur n’est pas signée par son identité. Envoi bloqué.", { email: d.email }));
         continue;
       }
       certifiees.push(d.email);
+      await noterClesPQ([d]);
+      if (clePQConnue(d.publicKey)) pqCertifiees.push(d.email);
+      else if (pqVue(d.email)) confirmations.push(perduePQ(d.email));
       if (connue && connue !== d.signPublicKey) {
-        confirmations.push(`${d.email} a une nouvelle identité (nouvel appareil, mot de passe réinitialisé… ou substitution par le serveur). Comparez votre numéro de sécurité.`);
+        confirmations.push(tr("{email} a une nouvelle identité (nouvel appareil, mot de passe réinitialisé… ou substitution par le serveur). Comparez votre numéro de sécurité.", { email: d.email }));
         aRetenir.push({ adresse: d.email, cle: d.signPublicKey, remplacer: true });
       } else if (!connue) {
         aRetenir.push({ adresse: d.email, cle: d.signPublicKey, remplacer: false });
       }
     } else if (connue && certifie(d.email)) {
       // Cette adresse présentait un certificat : sa disparition est suspecte.
-      confirmations.push(`${d.email} : le serveur ne présente plus le certificat de sa clé de chiffrement. Elle n’est pas confirmée par son identité.`);
+      confirmations.push(tr("{email} : le serveur ne présente plus le certificat de sa clé de chiffrement. Elle n’est pas confirmée par son identité.", { email: d.email }));
+      if (pqVue(d.email) && !clePQConnue(d.publicKey)) confirmations.push(perduePQ(d.email));
+    } else if (pqVue(d.email) && !clePQConnue(d.publicKey)) {
+      confirmations.push(perduePQ(d.email));
     }
   }
-  return { erreurs, confirmations, aRetenir, certifiees };
+  return { erreurs, confirmations, aRetenir, certifiees, pqCertifiees };
 }
 
 // Vue « destinataire de ce serveur » d'un correspondant fédéré. Sans attestation v2, rien

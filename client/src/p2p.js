@@ -2,6 +2,7 @@
 // Le fichier ne touche jamais le serveur ; il est chiffré (AES-GCM) avec une clé
 // transportée dans le message E2EE → ni le serveur ni le canal de signaling ne lisent rien.
 import { chargerIce } from './ice.js';
+import { tr } from './i18n.js';
 
 const subtle = globalThis.crypto.subtle;
 
@@ -64,16 +65,16 @@ export function requestFile(transferId, fromUserId, keyB64, { onProgress } = {})
     transfers.set(transferId, t);
 
     const fail = (e) => { cleanup(transferId); reject(e instanceof Error ? e : new Error(String(e))); };
-    const timer = setTimeout(() => fail(new Error('Expéditeur injoignable (hors ligne ?)')), 20000);
+    const timer = setTimeout(() => fail(new Error(tr("Expéditeur injoignable (hors ligne ?)"))), 20000);
 
     pc.onicecandidate = (e) => { if (e.candidate) sendSignal(fromUserId, { kind: 'ice', transferId, candidate: e.candidate }); };
-    pc.onconnectionstatechange = () => { if (['failed', 'disconnected'].includes(pc.connectionState)) fail(new Error('Connexion P2P perdue')); };
+    pc.onconnectionstatechange = () => { if (['failed', 'disconnected'].includes(pc.connectionState)) fail(new Error(tr("Connexion P2P perdue"))); };
 
     channel.onmessage = async (e) => {
       if (typeof e.data === 'string') {
         const m = JSON.parse(e.data);
         if (m.t === 'meta') { meta = m; total = m.size; }
-        else if (m.t === 'unavailable') { clearTimeout(timer); fail(new Error('Fichier non disponible chez l’expéditeur')); }
+        else if (m.t === 'unavailable') { clearTimeout(timer); fail(new Error(tr("Fichier non disponible chez l’expéditeur"))); }
         else if (m.t === 'end') {
           clearTimeout(timer);
           try {
@@ -131,7 +132,7 @@ export async function onSignal(from, data) {
     const t = transfers.get(transferId);
     if (t) { try { await t.pc.addIceCandidate(data.candidate); } catch {} }
   } else if (kind === 'unavailable') {
-    transfers.get(transferId)?.reject?.(new Error('Fichier non disponible'));
+    transfers.get(transferId)?.reject?.(new Error(tr("Fichier non disponible")));
     cleanup(transferId);
   }
 }

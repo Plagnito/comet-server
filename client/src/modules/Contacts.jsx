@@ -4,6 +4,7 @@ import { useAuth } from '../auth.jsx';
 import { randomChannelKey, wrapKeyFor, normalizeEmail } from '../crypto.js';
 import { Avatar } from '../components/shell-meta.jsx';
 import Icon from '../components/Icon.jsx';
+import { tr } from '../i18n.js';
 
 const PALETTE = ['#4f46e5', '#db2777', '#0d9488', '#ea580c', '#7c3aed', '#2563eb', '#c026d3', '#16a34a'];
 const colorFor = (s = '') => PALETTE[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % PALETTE.length];
@@ -40,9 +41,9 @@ export default function Contacts({ query, openCompose, onOpenChannel }) {
     try {
       const text = await file.text();
       const r = await api.post('/contacts/import', { vcard: text });
-      setImportMsg(`${r.imported} contact(s) importé(s)${r.found > r.imported ? ` sur ${r.found} trouvé(s)` : ''}.`);
+      setImportMsg(tr("{imported} contact(s) importé(s){v2}.", { imported: r.imported, v2: r.found > r.imported ? ` sur ${r.found} trouvé(s)` : '' }));
       setTimeout(() => setImportMsg(''), 5000); load(); loadLabels();
-    } catch (e) { setImportMsg('Import impossible : ' + e.message); }
+    } catch (e) { setImportMsg(tr("Import impossible : ") + e.message); }
   }
 
   async function create(e) {
@@ -53,7 +54,7 @@ export default function Contacts({ query, openCompose, onOpenChannel }) {
     setForm({ name: '', email: '', phone: '', company: '', labels: '' }); setAdding(false); loadLabels();
   }
   async function editLabels(c) {
-    const v = window.prompt('Libellés (séparés par des virgules)', c.labels.join(', '));
+    const v = window.prompt(tr("Libellés (séparés par des virgules)"), c.labels.join(', '));
     if (v === null) return;
     const r = await api.patch(`/contacts/${c.id}`, { labels: v.split(',').map((s) => s.trim()).filter(Boolean) });
     setContacts((l) => l.map((x) => (x.id === c.id ? r.contact : x))); loadLabels();
@@ -74,35 +75,35 @@ export default function Contacts({ query, openCompose, onOpenChannel }) {
     try {
       const me = normalizeEmail(user.email); const email = normalizeEmail(c.email);
       const { keys } = await api.get(`/users/keys?emails=${encodeURIComponent([me, email].join(','))}`);
-      if (!keys[email]) { window.alert('Ce contact n\'a pas de compte Crymios (impossible de chiffrer un message direct).'); return; }
+      if (!keys[email]) { window.alert(tr("Ce contact n'a pas de compte Crymios (impossible de chiffrer un message direct).")); return; }
       const channelKey = randomChannelKey();
       const members = { [me]: await wrapKeyFor(channelKey, keys[me]), [email]: await wrapKeyFor(channelKey, keys[email]) };
       const r = await api.post('/chat/dm', { email, name: c.name, members });
       onOpenChannel(r.channel.id);
-    } catch (e) { window.alert('Message direct impossible : ' + (e?.message || e)); }
+    } catch (e) { window.alert(tr("Message direct impossible : ") + (e?.message || e)); }
     finally { setDmBusy(null); }
   }
 
   return (
     <div className="pane">
       <div className="pane-head">
-        <h2>Contacts</h2>
-        <label className="btn ghost" style={{ cursor: 'pointer' }} title="Importer un fichier .vcf">
-          <Icon name="logout" size={15} style={{ transform: 'rotate(90deg)' }} /> Importer
+        <h2>{tr("Contacts")}</h2>
+        <label className="btn ghost" style={{ cursor: 'pointer' }} title={tr("Importer un fichier .vcf")}>
+          <Icon name="logout" size={15} style={{ transform: 'rotate(90deg)' }} /> {tr("Importer")}
           <input type="file" accept=".vcf,text/vcard,text/x-vcard" style={{ display: 'none' }} onChange={(e) => { importVcf(e.target.files[0]); e.target.value = ''; }} />
         </label>
-        <button className="btn ghost" onClick={exportVcf} disabled={contacts.length === 0} title="Exporter en .vcf"><Icon name="logout" size={15} style={{ transform: 'rotate(-90deg)' }} /> Exporter</button>
-        <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Nouveau contact</button>
+        <button className="btn ghost" onClick={exportVcf} disabled={contacts.length === 0} title={tr("Exporter en .vcf")}><Icon name="logout" size={15} style={{ transform: 'rotate(-90deg)' }} /> {tr("Exporter")}</button>
+        <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> {tr("Nouveau contact")}</button>
       </div>
 
       {importMsg && <div className="vault-import"><Icon name="check" size={15} /> {importMsg}</div>}
       {allLabels.length > 0 && (
         <div className="label-filter">
-          <button className={`pill ${!labelFilter ? 'active' : ''}`} onClick={() => setLabelFilter('')}>Tous</button>
+          <button className={`pill ${!labelFilter ? 'active' : ''}`} onClick={() => setLabelFilter('')}>{tr("Tous")}</button>
           {allLabels.map((l) => <button key={l} className={`pill ${labelFilter === l ? 'active' : ''}`} onClick={() => setLabelFilter(l)}>{l}</button>)}
         </div>
       )}
-      {contacts.length === 0 && <div className="empty">Aucun contact{query || labelFilter ? ' pour ce filtre' : ''}.</div>}
+      {contacts.length === 0 && <div className="empty">{tr("Aucun contact{v1}.", { v1: query || labelFilter ? tr(" pour ce filtre") : '' })}</div>}
 
       <div className="contact-grid">
         {contacts.map((c) => (
@@ -115,11 +116,11 @@ export default function Contacts({ query, openCompose, onOpenChannel }) {
               {c.phone && <div className="cc">{c.phone}</div>}
               {c.labels.length > 0 && <div className="contact-labels">{c.labels.map((l) => <span key={l} className="clabel">{l}</span>)}</div>}
               <div className="acts">
-                {c.email && <button className="btn subtle" style={{ padding: '6px 11px', fontSize: 12.5 }} onClick={() => openCompose({ to: [c.email] })}><Icon name="send" size={14} /> Écrire</button>}
-                {c.email && onOpenChannel && <button className="btn subtle" style={{ padding: '6px 11px', fontSize: 12.5 }} disabled={dmBusy === c.id} onClick={() => startDM(c)}><Icon name="chat" size={14} /> {dmBusy === c.id ? '…' : 'Message'}</button>}
-                <button className="icon-btn" title="Libellés" onClick={() => editLabels(c)}><Icon name="flag" size={16} /></button>
-                <button className="icon-btn" title="Favori" onClick={() => toggleFav(c)} style={{ color: c.favorite ? 'var(--star)' : undefined }}><Icon name="star" size={16} filled={!!c.favorite} /></button>
-                <button className="icon-btn" title="Supprimer" onClick={() => del(c)}><Icon name="trash" size={16} /></button>
+                {c.email && <button className="btn subtle" style={{ padding: '6px 11px', fontSize: 12.5 }} onClick={() => openCompose({ to: [c.email] })}><Icon name="send" size={14} /> {tr("Écrire")}</button>}
+                {c.email && onOpenChannel && <button className="btn subtle" style={{ padding: '6px 11px', fontSize: 12.5 }} disabled={dmBusy === c.id} onClick={() => startDM(c)}><Icon name="chat" size={14} /> {dmBusy === c.id ? '…' : tr("Message")}</button>}
+                <button className="icon-btn" title={tr("Libellés")} onClick={() => editLabels(c)}><Icon name="flag" size={16} /></button>
+                <button className="icon-btn" title={tr("Favori")} onClick={() => toggleFav(c)} style={{ color: c.favorite ? 'var(--star)' : undefined }}><Icon name="star" size={16} filled={!!c.favorite} /></button>
+                <button className="icon-btn" title={tr("Supprimer")} onClick={() => del(c)}><Icon name="trash" size={16} /></button>
               </div>
             </div>
           </div>
@@ -129,17 +130,17 @@ export default function Contacts({ query, openCompose, onOpenChannel }) {
       {adding && (
         <div className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) setAdding(false); }}>
           <form className="modal" onSubmit={create}>
-            <h3>Nouveau contact</h3>
-            <div className="field"><label>Nom *</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus /></div>
-            <div className="field"><label>E-mail</label><input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="prenom@comet.local" /></div>
+            <h3>{tr("Nouveau contact")}</h3>
+            <div className="field"><label>{tr("Nom *")}</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus /></div>
+            <div className="field"><label>{tr("E-mail")}</label><input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="prenom@comet.local" /></div>
             <div className="row2">
-              <div className="field"><label>Téléphone</label><input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
-              <div className="field"><label>Société</label><input value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} /></div>
+              <div className="field"><label>{tr("Téléphone")}</label><input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
+              <div className="field"><label>{tr("Société")}</label><input value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} /></div>
             </div>
-            <div className="field"><label>Libellés (séparés par des virgules)</label><input value={form.labels} onChange={(e) => setForm({ ...form, labels: e.target.value })} placeholder="Clients, VIP" /></div>
+            <div className="field"><label>{tr("Libellés (séparés par des virgules)")}</label><input value={form.labels} onChange={(e) => setForm({ ...form, labels: e.target.value })} placeholder={tr("Clients, VIP")} /></div>
             <div className="modal-foot">
-              <button type="button" className="btn ghost" onClick={() => setAdding(false)}>Annuler</button>
-              <button className="btn">Ajouter</button>
+              <button type="button" className="btn ghost" onClick={() => setAdding(false)}>{tr("Annuler")}</button>
+              <button className="btn">{tr("Ajouter")}</button>
             </div>
           </form>
         </div>

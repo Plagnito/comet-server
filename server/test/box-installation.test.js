@@ -36,7 +36,7 @@ function lireTar(octets) {
 beforeAll(async () => {
   const lea = db.prepare("SELECT * FROM users WHERE email = 'lea@comet.mail'").get();
   leaToken = signToken(lea);
-  jeton = (await request(app).post('/api/box').set('Authorization', `Bearer ${leaToken}`).send({})).body.jeton;
+  jeton = (await request(app).post('/api/box').set('Authorization', `Bearer ${leaToken}`).send({ currentPassword: 'comet1234', })).body.jeton;
 });
 
 describe('le script d\'installation', () => {
@@ -55,6 +55,20 @@ describe('le script d\'installation', () => {
     expect(r.status).toBe(200);
     expect(r.text).toContain('CENTRAL_PAR_DEFAUT=""');
     expect(r.text).not.toContain('rm -rf /;');
+  });
+
+  it('sert le script Windows (E1), en UTF-8, avec l’adresse du serveur', async () => {
+    const r = await request(app).get('/api/box/installer.ps1').set('Host', 'comet.exemple.org');
+    expect(r.status).toBe(200);
+    expect(r.headers['content-type']).toMatch(/text\/plain; charset=utf-8/);
+    expect(r.text).toContain("$CentralParDefaut = 'http://comet.exemple.org'");
+    expect(r.text).toContain('code de vérification');
+  });
+
+  it('le script Windows n’accueille jamais une adresse qui pourrait sortir des apostrophes', async () => {
+    const r = await request(app).get('/api/box/installer.ps1').set('Host', "x';Remove-Item C:/ -Recurse;'");
+    expect(r.text).toContain("$CentralParDefaut = ''");
+    expect(r.text).not.toContain('Remove-Item C:');
   });
 });
 

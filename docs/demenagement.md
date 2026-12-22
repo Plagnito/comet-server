@@ -1,6 +1,6 @@
 # Déménager un compte Crymios vers un autre serveur
 
-> **Décisions de Plagnito (29/11/2026)** : chacun déménage **son propre** compte (rien ne part sans
+> **Décisions du 29/11/2026** : chacun déménage **son propre** compte (rien ne part sans
 > son geste, même dans une entreprise) ; le compte passe **d'un serveur à l'autre** par la
 > fédération ; l'ancienne adresse **redirige** vers la nouvelle ; **tout le personnel** part.
 > C'est l'étape C3 de `docs/plan-decentralisation.md`.

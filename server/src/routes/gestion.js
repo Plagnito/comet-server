@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { authRequired, orgRequired } from '../auth.js';
+import { vuePour } from '../util/enveloppe-contenu.js';
 
 const router = Router();
 router.use(authRequired);
@@ -136,8 +137,11 @@ router.get('/dashboard', (req, res) => {
   const projects = req.user.org_id ? db.prepare("SELECT COUNT(*) n FROM projects WHERE status = 'active' AND org_id = ?").get(req.user.org_id).n : 0;
   const krRows = db.prepare('SELECT k.progress FROM key_results k JOIN objectives o ON o.id = k.objective_id WHERE o.owner_id = ?').all(me);
   const okrProgress = krRows.length ? Math.round(krRows.reduce((a, k) => a + k.progress, 0) / krRows.length) : 0;
-  const upcoming = db.prepare("SELECT id, title, starts_at AS startsAt FROM events WHERE owner_id = ? AND datetime(starts_at) >= datetime('now') ORDER BY starts_at LIMIT 5").all(me);
-  const tasks = db.prepare("SELECT id, title, due_at AS dueAt FROM tasks WHERE owner_id = ? AND completed = 0 ORDER BY (due_at IS NULL), due_at LIMIT 6").all(me);
+  // Titres chiffrés : l'appareil les ouvre (client/src/agenda-chiffre.js).
+  const upcoming = db.prepare("SELECT id, title, chiffre, starts_at AS startsAt FROM events WHERE owner_id = ? AND datetime(starts_at) >= datetime('now') ORDER BY starts_at LIMIT 5").all(me)
+    .map((e) => ({ ...e, chiffre: vuePour(e.chiffre, me) }));
+  const tasks = db.prepare("SELECT id, title, chiffre, due_at AS dueAt FROM tasks WHERE owner_id = ? AND completed = 0 ORDER BY (due_at IS NULL), due_at LIMIT 6").all(me)
+    .map((t) => ({ ...t, chiffre: vuePour(t.chiffre, me) }));
   res.json({ stats: { openTasks, dueTasks, eventsToday, unread, timeToday, projects, okrProgress }, upcoming, tasks });
 });
 

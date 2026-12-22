@@ -115,6 +115,22 @@ export function certifierCle(cleRsaSpkiB64, graine) {
   return b64(sign(null, Buffer.from(texteCertificat(cleRsaSpkiB64), 'utf8'), privee));
 }
 
+/** Taille d'une clé publique X-Wing (X25519 + ML-KEM-768), en octets. */
+export const TAILLE_CLE_PQ = 1216;
+export const clePqValide = (c) => typeof c === 'string' && c.length < 2000 && B64.test(c) && deB64(c).length === TAILLE_CLE_PQ;
+
+/** Certificat de la clé X-Wing : l'identité atteste qu'elle va avec CETTE clé RSA. */
+export function verifierCertificatPQ(cleSignatureB64, cleRsaSpkiB64, clePqB64, certificatB64) {
+  try {
+    if (!cleSignatureValide(cleSignatureB64) || typeof cleRsaSpkiB64 !== 'string' || !cleRsaSpkiB64 || !clePqValide(clePqB64)) return false;
+    if (typeof certificatB64 !== 'string' || certificatB64.length > 100 || !B64.test(certificatB64)) return false;
+    const sig = deB64(certificatB64);
+    if (sig.length !== 64) return false;
+    const cle = createPublicKey({ key: deB64(cleSignatureB64), format: 'der', type: 'spki' });
+    return verify(null, Buffer.from(`crymios-cle-pq-v1\n${cleRsaSpkiB64}\n${clePqB64}`, 'utf8'), cle, sig);
+  } catch { return false; }
+}
+
 export function verifierCertificat(cleSignatureB64, cleRsaSpkiB64, certificatB64) {
   try {
     if (!cleSignatureValide(cleSignatureB64) || typeof cleRsaSpkiB64 !== 'string' || !cleRsaSpkiB64) return false;

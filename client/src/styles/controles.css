@@ -1,0 +1,35 @@
+/* Boutons, champs, écran d’authentification. */
+/* ---------- Boutons & champs ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid transparent; border-radius: var(--radius); padding: 9px 15px; font-size: 13.5px; font-weight: 600; background: var(--accent); color: #fff; transition: background .15s, border-color .15s, transform .04s; white-space: nowrap; }
+.btn:hover { background: var(--accent-600); }
+.btn:active { transform: translateY(1px); }
+.btn.block { width: 100%; }
+.btn.ghost { background: transparent; color: var(--text-2); border-color: var(--border); }
+.btn.ghost:hover { background: var(--surface-3); }
+.btn.subtle { background: var(--accent-soft); color: var(--accent); }
+.btn.subtle:hover { background: var(--accent-soft); filter: brightness(.97); }
+.btn[disabled] { opacity: .55; cursor: not-allowed; }
+.icon-btn { display: inline-flex; align-items: center; gap: 7px; border: 1px solid transparent; background: none; color: var(--muted); border-radius: var(--radius); padding: 7px 11px; font-size: 13px; font-weight: 500; }
+.icon-btn:hover { background: var(--surface-3); color: var(--text); }
+
+.input { width: 100%; padding: 10px 13px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 14px; outline: none; background: var(--surface); transition: border-color .15s, box-shadow .15s; }
+.input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* ---------- Auth ---------- */
+.auth { min-height: 100%; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.auth-card { position: relative; width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 36px 32px; box-shadow: var(--shadow); }
+.brand { display: flex; align-items: center; gap: 11px; font-weight: 700; font-size: 21px; letter-spacing: -.02em; }
+.brand-mark { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; box-shadow: var(--shadow-sm); }
+.auth h1 { font-size: 20px; margin: 24px 0 4px; letter-spacing: -.02em; }
+.auth p.sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+.field { margin-bottom: 15px; }
+.field label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 6px; font-weight: 600; }
+.field input, .field textarea { width: 100%; padding: 10px 13px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 14px; outline: none; background: var(--surface); transition: border-color .15s, box-shadow .15s; }
+.field input:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.auth-switch { margin-top: 18px; text-align: center; font-size: 13.5px; color: var(--muted); }
+.auth-switch button { background: none; border: none; color: var(--accent); font-weight: 600; padding: 0; }
+/* Information neutre (pas une erreur) : suivi d'un déménagement sur l'écran de connexion. */
+.note-info { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); padding: 10px 13px; border-radius: var(--radius); font-size: 13px; margin-bottom: 15px; }
+.note-info a { color: inherit; text-decoration: underline; }
+.alert { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); padding: 10px 13px; border-radius: var(--radius); font-size: 13px; margin-bottom: 15px; }
+.hint { font-size: 12px; color: var(--muted); margin-top: 5px; }

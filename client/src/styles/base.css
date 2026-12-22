@@ -1,0 +1,110 @@
+/* Thème (variables clair/sombre), arrière-plans. */
+:root {
+  --accent: #4f46e5;
+  --accent-600: #4338ca;
+  --accent-soft: #eef2ff;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #f1f5f9;
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --border-2: #eef2f6;
+  --danger: #e11d48;
+  --star: #f59e0b;
+  --rail: #0f172a;
+  --rail-text: #94a3b8;
+  --rail-hover: rgba(255, 255, 255, .08);
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, .06);
+  --shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 8px 24px rgba(15, 23, 42, .06);
+  --shadow-lg: 0 12px 40px rgba(15, 23, 42, .18);
+}
+
+:root[data-theme="dark"] {
+  --accent: #6366f1;
+  --accent-600: #818cf8;
+  --accent-soft: #1e1b4b;
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-2: #0e1626;
+  --surface-3: #1e293b;
+  --text: #e8edf6;
+  --text-2: #cbd5e1;
+  --muted: #8b98ac;
+  --border: #1f2a3c;
+  --border-2: #17202f;
+  --danger: #fb7185;
+  --rail: #080d18;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow: 0 1px 3px rgba(0, 0, 0, .5), 0 8px 24px rgba(0, 0, 0, .4);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, .6);
+}
+
+/* ---------- Arrière-plans (fonds.js, Paramètres → Apparence) ----------
+   Quand un fond est posé (attribut data-fond sur <html>), les surfaces deviennent translucides
+   (--fond-voile, réglable) et laissent voir l'image. Les éléments FLOTTANTS (fenêtres, menus,
+   info-bulles) reprennent des surfaces pleines : on les lit par-dessus d'autres contenus. */
+:root { --surface-plein: #ffffff; --surface-2-plein: #f8fafc; --surface-3-plein: #f1f5f9; }
+:root[data-theme="dark"] { --surface-plein: #111827; --surface-2-plein: #0e1626; --surface-3-plein: #1e293b; }
+:root[data-fond] {
+  --bg: transparent;
+  --surface: rgb(255 255 255 / var(--fond-voile, .66));
+  --surface-2: rgb(248 250 252 / var(--fond-voile, .66));
+  --surface-3: rgb(241 245 249 / var(--fond-voile, .66));
+  --rail: rgb(15 23 42 / .72);
+}
+:root[data-fond][data-theme="dark"] {
+  --surface: rgb(17 24 39 / var(--fond-voile, .6));
+  --surface-2: rgb(14 22 38 / var(--fond-voile, .6));
+  --surface-3: rgb(30 41 59 / var(--fond-voile, .6));
+  --rail: rgb(8 13 24 / .68);
+}
+:root[data-fond] body { background: #05070d var(--fond-image) center / cover no-repeat fixed; }
+/* En clair, des panneaux blancs sur un ciel de nuit virent au gris : un verre dépoli éclairci
+   (flou + luminosité) garde la couleur de l'image sans assombrir le texte. */
+:root[data-fond]:not([data-theme="dark"]) .workspace { backdrop-filter: blur(24px) brightness(1.8) saturate(1.25); }
+/* Sur une image très sombre (ciel de nuit), l'éclaircissement ne suffit pas : un module d'un seul
+   volet (Tâches, Fichiers…) laissait son titre et ses onglets, foncés, directement sur le noir.
+   Un voile clair translucide derrière le volet garde l'image visible et le texte lisible. */
+:root[data-fond]:not([data-theme="dark"]) .module > .pane { background: var(--surface-2); }
+:root[data-fond] :is(.auth-card, .modal, .settings-modal, .shortcuts-modal, .dropdown, .usermenu, .palette, .undo-toast, .rail-tip) {
+  --surface: var(--surface-plein); --surface-2: var(--surface-2-plein); --surface-3: var(--surface-3-plein);
+}
+.fonds-choix { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin-top: 10px; }
+.fond-tuile { position: relative; border: 2px solid var(--border); border-radius: var(--radius); padding: 0; overflow: hidden; background: var(--surface-3); color: var(--text); text-align: left; aspect-ratio: 16 / 10; }
+.fond-tuile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fond-tuile.actif { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.fond-tuile .fond-nom { position: absolute; left: 0; right: 0; bottom: 0; padding: 5px 8px; font-size: 11.5px; font-weight: 600; color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, .7)); }
+.fond-tuile .fond-sans { display: grid; place-items: center; height: 100%; font-size: 12.5px; color: var(--muted); padding: 8px; text-align: center; }
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+button { font-family: inherit; cursor: pointer; }
+input, textarea, select { font-family: inherit; color: var(--text); }
+/* Un menu sans fond explicite gardait le BLANC du navigateur, avec le texte clair du thème
+   sombre : il devenait illisible (Paramètres, Box maison…). Fond du thème pour tous ; un
+   style plus précis (.eph-select, .cp-row) garde la main. `color-scheme` fait aussi dessiner
+   en sombre la liste déroulante ouverte et les autres contrôles natifs. */
+select, option { background-color: var(--surface); }
+:root[data-theme="dark"] { color-scheme: dark; }
+svg { display: block; flex-shrink: 0; }
+
+.update-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 100; display: flex; align-items: center; justify-content: center; gap: 14px; background: var(--accent); color: #fff; padding: 9px 16px; font-size: 13.5px; font-weight: 500; box-shadow: 0 2px 12px rgba(15, 23, 42, .25); }
+.update-banner button { background: rgba(255, 255, 255, .22); color: #fff; border: 1px solid rgba(255, 255, 255, .45); border-radius: 8px; padding: 5px 13px; font-weight: 600; font-size: 13px; }
+.update-banner button:hover { background: rgba(255, 255, 255, .32); }
+
+.center-screen { height: 100%; display: grid; place-items: center; background: var(--bg); }
+.spinner { width: 30px; height: 30px; border: 2.5px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { db } from '../db.js';
+import { db, colonnesContenu } from '../db.js';
 import { enregistrerAppareil, accuserReception } from './remisedirecte.js';
 import { userForSession } from '../auth.js';
 import jwt from 'jsonwebtoken';
@@ -67,7 +67,10 @@ const DOSSIERS_GARDES = ['drafts', 'scheduled'];
 // Étape 3 : `relais` = numéro opaque (16 octets) sous lequel la box reçoit des dépôts à travers
 // le central (/api/box/relais/<numéro>/depot/v1). Il ne dit rien du compte à qui le lit dans
 // un descripteur ; le central, lui, sait à quelle box il mène (limite documentée).
-for (const [col, ddl] of [['cle_canal', 'TEXT'], ['certificat', 'TEXT'], ['relais', 'TEXT']]) {
+// `suspendue` (audit du 30/11/2026, F-E31D40) : un changement de mot de passe SUSPEND la box
+// au lieu de la laisser lire la boîte avec un jeton émis avant. Le jeton reste le même (rien à
+// réinstaller), mais n'ouvre plus rien tant que le propriétaire ne l'a pas reprise, preuve à l'appui.
+for (const [col, ddl] of [['cle_canal', 'TEXT'], ['certificat', 'TEXT'], ['relais', 'TEXT'], ['suspendue', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare('PRAGMA table_info(boxes)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE boxes ADD COLUMN ${col} ${ddl}`);
 }
 
@@ -133,6 +136,7 @@ export function etatBox(userId) {
     vueLe: b.vu_a,
     connectee: tunnels.has(userId),
     oubli: !!b.oubli,
+    suspendue: !!b.suspendue,
     cleCanal: b.cle_canal || null,
     certificat: b.certificat || null,
     // Ce que le central garde encore pour ce compte : à zéro (hors brouillons et envois
@@ -149,21 +153,42 @@ export function reglerOubli(userId, actif) {
   return !!r.changes;
 }
 
-/** Le compte dont ce jeton ouvre la box, ou null. Comparaison en temps constant. */
-export function boxDuJeton(jeton) {
+/**
+ * Suspend la box du compte (changement de mot de passe) : son jeton n'ouvre plus rien jusqu'à
+ * `reprendreBox`. Le tunnel est fermé avec 4003 — la box réessaie d'elle-même, et repart quand
+ * elle est reprise ; 4001 la ferait s'arrêter pour de bon.
+ */
+export function suspendreBox(userId) {
+  const n = db.prepare('UPDATE boxes SET suspendue = 1 WHERE user_id = ? AND suspendue = 0').run(userId).changes;
+  if (n) fermerTunnel(userId, 'suspendue', 4003);
+  return n > 0;
+}
+
+export function reprendreBox(userId) {
+  return db.prepare('UPDATE boxes SET suspendue = 0 WHERE user_id = ?').run(userId).changes > 0;
+}
+
+/**
+ * Le compte dont ce jeton ouvre la box, ou null. Comparaison en temps constant. Une box
+ * suspendue n'est rendue que si l'appelant le demande (pour dire « suspendue » plutôt que
+ * « jeton inconnu »).
+ */
+export function boxDuJeton(jeton, { memeSuspendue = false } = {}) {
   const j = String(jeton || '');
   if (!j.startsWith(PREFIXE)) return null;
   const h = sha(j);
   const b = db.prepare('SELECT * FROM boxes WHERE jeton_hash = ?').get(h);
   if (!b || !egal(b.jeton_hash, h)) return null;
+  if (b.suspendue && !memeSuspendue) return null;
   return b;
 }
 
 /** Middleware des routes réservées à la box (`Authorization: Bearer cbx_…`). */
 export function boxRequise(req, res, next) {
   const h = req.headers.authorization || '';
-  const b = boxDuJeton(h.startsWith('Bearer ') ? h.slice(7) : '');
+  const b = boxDuJeton(h.startsWith('Bearer ') ? h.slice(7) : '', { memeSuspendue: true });
   if (!b) return res.status(401).json({ error: 'Jeton de box invalide.' });
+  if (b.suspendue) return res.status(403).json({ error: 'Box suspendue après un changement de mot de passe : reprenez-la depuis Paramètres.', code: 'box_suspendue' });
   db.prepare("UPDATE boxes SET vu_a = datetime('now') WHERE id = ?").run(b.id);
   req.box = b;
   next();
@@ -231,7 +256,7 @@ export function journalPourBox(userId, depuis = 0, limite = 500) {
 
   const mids = [...new Set(items.map((i) => i.message_id))];
   const ph = mids.map(() => '?').join(',');
-  const messages = mids.length ? db.prepare(`SELECT * FROM messages WHERE id IN (${ph})`).all(...mids) : [];
+  const messages = mids.length ? db.prepare(`SELECT *, ${colonnesContenu('messages', { strict: true })} FROM messages WHERE id IN (${ph})`).all(...mids) : [];
   const recipients = mids.length ? db.prepare(`SELECT * FROM recipients WHERE message_id IN (${ph})`).all(...mids) : [];
   // Seulement la clé de message de CE compte : celles des autres lecteurs ne la
   // concernent pas, et la box n'a aucune raison de savoir qui d'autre lit le message.
@@ -345,9 +370,10 @@ function installerTunnel(ws) {
     let b = null; let cleCanalAnnoncee = null;
     try {
       const m = JSON.parse(raw.toString());
-      if (m?.type === 'auth') { b = boxDuJeton(m.jeton); cleCanalAnnoncee = m.cleCanal; }
+      if (m?.type === 'auth') { b = boxDuJeton(m.jeton, { memeSuspendue: true }); cleCanalAnnoncee = m.cleCanal; }
     } catch { /* */ }
     if (!b) { ws.close(4001, 'auth'); return; }
+    if (b.suspendue) { ws.close(4003, 'suspendue'); return; }
     const userId = b.user_id;
     fermerTunnel(userId, 'remplacee'); // une seule connexion par box
     enregistrerCleCanal(b, cleCanalAnnoncee);
@@ -387,11 +413,11 @@ function installerTunnel(ws) {
   });
 }
 
-function fermerTunnel(userId, raison) {
+function fermerTunnel(userId, raison, code = 4000) {
   const t = tunnels.get(userId);
   if (!t) return;
   tunnels.delete(userId);
-  try { t.ws.close(4000, raison); } catch { /* */ }
+  try { t.ws.close(code, raison); } catch { /* */ }
 }
 
 /** Battement : une box disparue sans fermer proprement (coupure de courant) est oubliée. */
@@ -568,3 +594,35 @@ function installerCanal(ws) {
     });
   });
 }
+
+// ── Fichiers partagés depuis la box (server/box/fichiers.js) ───────────────
+// Le central passe les morceaux chiffrés dans un sens ou dans l'autre ; il ne garde ni le
+// fichier, ni sa clé (qui ne quitte jamais le fragment du lien). `proprietaire` n'est posé
+// que par les routes authentifiées du propriétaire : un lien public ne lit que `meta` et `lire`.
+export const OPERATIONS_FICHIER_PUBLIQUES = ['meta', 'lire'];
+
+async function demanderFichier(userId, message) {
+  if (!tunnels.has(userId)) return { statut: 503, corps: { error: 'La box est éteinte ou déconnectée.' } };
+  try {
+    const r = await envoyerEtAttendre(userId, { type: 'fichier', ...message });
+    return { statut: Number(r.statut) || 502, corps: r.corps ?? {} };
+  } catch {
+    return { statut: 503, corps: { error: 'La box ne répond pas.' } };
+  }
+}
+
+/** Opération du propriétaire sur les fichiers de SA box. */
+export function fichierChezMaBox(userId, op, corps = {}) {
+  return demanderFichier(userId, { op, proprietaire: true, corps });
+}
+
+/** Lecture publique d'un fichier par le relais de la box qui le sert. */
+export function fichierParRelais(relais, op, corps = {}) {
+  if (!OPERATIONS_FICHIER_PUBLIQUES.includes(op)) return Promise.resolve({ statut: 404, corps: { error: 'Introuvable.' } });
+  const b = RELAIS.test(String(relais)) ? db.prepare('SELECT user_id FROM boxes WHERE relais = ?').get(relais) : null;
+  if (!b) return Promise.resolve({ statut: 404, corps: { error: 'Fichier introuvable ou expiré.' } });
+  return demanderFichier(b.user_id, { op, corps });
+}
+
+/** Le relais de la box d'un compte (pour fabriquer le lien d'un fichier). */
+export const relaisDe = (userId) => db.prepare('SELECT relais FROM boxes WHERE user_id = ?').get(userId)?.relais || null;

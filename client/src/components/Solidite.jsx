@@ -8,13 +8,14 @@
 // vraie protection, d'où un conseil concret plutôt qu'une simple couleur.
 import { useEffect, useState } from 'react';
 import { MIN_LEN, MIN_SCORE } from '../motdepasse.js';
+import { tr } from '../i18n.js';
 
 const NIVEAUX = [
-  { nom: 'Trop faible', couleur: '#f87171', conseil: 'Trop facile à deviner : un mot courant, un prénom, une date ou une suite.' },
-  { nom: 'Faible', couleur: '#fb923c', conseil: 'Ajoutez des mots : une phrase de quatre mots se retient et résiste bien.' },
-  { nom: 'Correct', couleur: '#facc15', conseil: 'Acceptable. Quelques caractères de plus le rendraient solide.' },
-  { nom: 'Solide', couleur: '#4ade80', conseil: 'Bon mot de passe. Ne l’utilisez pour rien d’autre.' },
-  { nom: 'Excellent', couleur: '#22c55e', conseil: 'Excellent. Gardez-le précieusement : il chiffre votre courrier.' },
+  { nom: tr("Trop faible"), couleur: '#f87171', conseil: tr("Trop facile à deviner : un mot courant, un prénom, une date ou une suite.") },
+  { nom: tr("Faible"), couleur: '#fb923c', conseil: tr("Ajoutez des mots : une phrase de quatre mots se retient et résiste bien.") },
+  { nom: tr("Correct"), couleur: '#facc15', conseil: tr("Acceptable. Quelques caractères de plus le rendraient solide.") },
+  { nom: tr("Solide"), couleur: '#4ade80', conseil: tr("Bon mot de passe. Ne l’utilisez pour rien d’autre.") },
+  { nom: tr("Excellent"), couleur: '#22c55e', conseil: tr("Excellent. Gardez-le précieusement : il chiffre votre courrier.") },
 ];
 
 let zxcvbnCharge = null; // le dictionnaire (~800 ko) n'est chargé qu'une fois, et seulement ici
@@ -42,7 +43,7 @@ export default function Solidite({ motDePasse, indices = [], texteVide }) {
   const score = !eval_ ? null : eval_.court ? 0 : eval_.score;
   const n = score == null ? null : NIVEAUX[score];
   const conseil = !eval_ ? texteVide
-    : eval_.court ? `${MIN_LEN} caractères au moins (${String(motDePasse).length} pour l’instant).`
+    : eval_.court ? tr("{MIN_LEN} caractères au moins ({length} pour l’instant).", { MIN_LEN, length: String(motDePasse).length })
     : n.conseil;
   return (
     <div className="cx-solidite" aria-live="polite">

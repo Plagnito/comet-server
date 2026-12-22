@@ -86,7 +86,7 @@ afterAll(async () => {
 
 describe('box maison — appairage', () => {
   it('crée la box, rend le jeton une fois, et l\'inscrit parmi les appareils', async () => {
-    const r = await request(app).post('/api/box').set(auth(leaToken)).send({ nom: 'Pi du salon' });
+    const r = await request(app).post('/api/box').set(auth(leaToken)).send({ currentPassword: 'comet1234',  nom: 'Pi du salon' });
     expect(r.status).toBe(201);
     expect(r.body.jeton).toMatch(/^cbx_/);
     jeton = r.body.jeton;
@@ -149,7 +149,7 @@ describe('box maison — une vraie box branchée sur le central', () => {
   });
 
   it('avec l\'option, le central efface ce que la box a confirmé — et elle, non', async () => {
-    const r = await request(app).post('/api/box/oubli').set(auth(leaToken)).send({ actif: true });
+    const r = await request(app).post('/api/box/oubli').set(auth(leaToken)).send({ actif: true, currentPassword: 'comet1234' });
     expect(r.status).toBe(200);
     await jusqua(() => centralGarde(lea.id) === 0);
     expect(db.prepare('SELECT 1 FROM mail_items WHERE id = ?').get(clair)).toBeUndefined();
@@ -259,7 +259,7 @@ describe('box maison — une vraie box branchée sur le central', () => {
 
 describe('box maison — une box qui ment', () => {
   it('une page HTML rendue par la box est servie comme un fichier, pas comme une page', async () => {
-    const { body } = await request(app).post('/api/box').set(auth(leaToken)).send({ nom: 'Box piégée' });
+    const { body } = await request(app).post('/api/box').set(auth(leaToken)).send({ currentPassword: 'comet1234',  nom: 'Box piégée' });
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/api/box/tunnel`);
     await new Promise((ok, ko) => { ws.once('open', ok); ws.once('error', ko); });
     ws.send(JSON.stringify({ type: 'auth', jeton: body.jeton }));

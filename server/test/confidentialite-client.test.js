@@ -38,7 +38,7 @@ describe('contrôle des destinataires avant chiffrement', () => {
 
   it('première rencontre certifiée : rien à demander, identité à retenir', async () => {
     const r = await cc.verifierClesDestinataires([lea], sans);
-    expect(r).toEqual({ erreurs: [], confirmations: [], aRetenir: [{ adresse: lea.email, cle: V.clePublique, remplacer: false }], certifiees: [lea.email] });
+    expect(r).toEqual({ erreurs: [], confirmations: [], aRetenir: [{ adresse: lea.email, cle: V.clePublique, remplacer: false }], certifiees: [lea.email], pqCertifiees: [] });
   });
 
   it('identité connue et certificat juste : rien du tout', async () => {
@@ -71,7 +71,7 @@ describe('contrôle des destinataires avant chiffrement', () => {
       { email: 'vieux@comet.mail', publicKey: V.cleRsaPublique },
       { email: 'x@ailleurs.fr', publicKey: V.cleRsaPublique, federe: { domaine: 'ailleurs.fr' } },
     ], { retenue: () => V.clePublique, certifie: () => false });
-    expect(r).toEqual({ erreurs: [], confirmations: [], aRetenir: [], certifiees: [] });
+    expect(r).toEqual({ erreurs: [], confirmations: [], aRetenir: [], certifiees: [], pqCertifiees: [] });
   });
 });
 

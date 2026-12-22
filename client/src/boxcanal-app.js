@@ -9,6 +9,7 @@
 // qui sait encore relayer à la box en clair (étape 1).
 import { api, getToken, definirTransportBox } from './api.js';
 import { ouvrirCanalBox, certificatValide } from './canalbox.js';
+import { tr } from './i18n.js';
 
 const CLE_ADRESSES = (cle) => `comet.box.adresses:${cle}`;
 const ecouteurs = new Set();
@@ -133,6 +134,6 @@ export function arreterCanalBox() {
 
 /** Requête d'administration de la box (stockage, sauvegarde) : seulement par le canal chiffré. */
 export async function requeteBox(op, params) {
-  if (!canal) throw new Error('Le canal chiffré vers la box n\'est pas ouvert.');
+  if (!canal) throw new Error(tr("Le canal chiffré vers la box n'est pas ouvert."));
   return canal.requete(op, params, 120_000);
 }

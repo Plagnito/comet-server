@@ -103,7 +103,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${serveur.address().port}`;
   dossierBox = mkdtempSync(join(tmpdir(), 'comet-box3-'));
 
-  jeton = (await request(app).post('/api/box').set(auth(leaToken)).send({ nom: 'Box dépôt' })).body.jeton;
+  jeton = (await request(app).post('/api/box').set(auth(leaToken)).send({ currentPassword: 'comet1234',  nom: 'Box dépôt' })).body.jeton;
   lancerBox();
   await jusqua(async () => (await etat())?.connectee && (await etat())?.cleCanal);
   cleCanal = (await etat()).cleCanal;

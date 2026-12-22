@@ -35,7 +35,7 @@ beforeAll(async () => {
 describe('création', () => {
   it('exige une session ou un jeton de box (anti-abus)', async () => {
     expect((await creer(await nouvelleBoite(), '')).status).toBe(401);
-    const box = (await request(app).post('/api/box').set('Authorization', `Bearer ${jeton}`).send({})).body.jeton;
+    const box = (await request(app).post('/api/box').set('Authorization', `Bearer ${jeton}`).send({ currentPassword: 'comet1234', })).body.jeton;
     expect((await creer(await nouvelleBoite(), `Bearer ${box}`)).status).toBe(200);
   });
 

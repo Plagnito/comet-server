@@ -42,6 +42,8 @@ const COPIES = [
   ['client/src/noise.js', 'client/src/noise.js'],
   ['client/src/hpke.js', 'client/src/hpke.js'],
   ['client/src/depot.js', 'client/src/depot.js'],
+  // Le serveur importe celui-ci (journal de transparence) : sans lui, il ne démarre pas.
+  ['client/src/transparence.js', 'client/src/transparence.js'],
   ['deploy/installer-box.sh', 'deploy/installer-box.sh'],
   ['npm/crymios-server.mjs', 'bin/crymios-server.mjs'],
   ['npm/README.md', 'README.md'],

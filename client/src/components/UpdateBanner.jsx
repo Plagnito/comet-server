@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
+import { tr } from '../i18n.js';
 
 // Deux mises à jour cohabitent :
 //  1. CONTENU WEB (web + bureau) : surveille la version déployée (commit) et recharge
@@ -45,13 +46,13 @@ export default function UpdateBanner() {
       border: '1px solid #33407a', boxShadow: '0 8px 30px rgba(0,0,0,.35)', fontSize: 13.5,
     }}>
       <span style={{ flex: 1 }}>
-        Une nouvelle version de Crymios{nativeReady.version ? ` (${nativeReady.version})` : ''} est prête.
+        {tr("Une nouvelle version de Crymios{v1} est prête.", { v1: nativeReady.version ? ` (${nativeReady.version})` : '' })}
       </span>
       <button onClick={restart} style={{
         background: '#5b6cff', color: '#fff', border: 0, borderRadius: 8,
         padding: '6px 12px', fontWeight: 600, cursor: 'pointer',
-      }}>Redémarrer</button>
-      <button onClick={() => setNativeReady(null)} aria-label="Plus tard" style={{
+      }}>{tr("Redémarrer")}</button>
+      <button onClick={() => setNativeReady(null)} aria-label={tr("Plus tard")} style={{
         background: 'transparent', color: '#9aa3c7', border: 0, cursor: 'pointer', fontSize: 18, lineHeight: 1,
       }}>×</button>
     </div>

@@ -1,0 +1,66 @@
+/* Passe de finition globale (défilement, focus, survols) et catégories. */
+/* ============================================================================
+   Passe d'amélioration UI (globale, additive) — confort, profondeur, finitions.
+   Tout est piloté par les variables de thème → fonctionne en clair ET sombre.
+   ========================================================================== */
+
+/* Barres de défilement discrètes et cohérentes */
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+*::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* Anneau de focus accessible et net sur tous les contrôles */
+a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.rail-btn:focus-visible { outline-offset: -2px; }
+
+/* Boutons primaires : un soupçon de profondeur + réaction au clic */
+.btn { box-shadow: 0 1px 2px rgba(15, 23, 42, .10); }
+.btn:not(.ghost):not(.subtle):not(.block):hover { box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 35%, transparent); }
+.btn:active { transform: translateY(1px); }
+.btn.ghost { background: transparent; }
+.btn.ghost:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+/* Champs : transition douce + halo d'accent au focus */
+input, textarea, select { transition: border-color .15s, box-shadow .15s, background .15s; }
+input:focus, textarea:focus, select:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+
+/* Cartes & lignes : légère élévation et survol fluide */
+.card { transition: box-shadow .18s, border-color .18s; }
+.stat-card { transition: transform .18s, box-shadow .18s, border-color .18s; }
+.stat-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+.msg-row, .folder, .admin-row, .alias-row, .note { transition: background .14s, border-color .14s, transform .14s, box-shadow .14s; }
+.msg-row:hover { background: var(--surface-3); }
+.note:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+
+/* Pastilles / étiquettes : formes plus douces */
+.pill, .tag, .chip, .verified { border-radius: 999px; }
+
+/* Avatars : fin liseré pour mieux détacher du fond */
+.avatar { box-shadow: 0 0 0 2px color-mix(in srgb, var(--surface) 100%, transparent); }
+
+/* États vides : plus aérés et discrets */
+.empty { color: var(--muted); text-align: center; padding: 30px 18px; font-size: 13.5px; line-height: 1.5; }
+.reader-empty .big { opacity: .5; }
+
+/* Apparition douce du contenu de module au changement d'onglet */
+.module > * { animation: paneIn .2s ease both; }
+@keyframes paneIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .module > * { animation: none; } .btn:active { transform: none; } }
+
+/* Categories de courrier : pastille de couleur, phrase de conservation, editeur */
+.cat-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; margin: 0 4px; box-shadow: 0 0 0 2px var(--surface, #fff); }
+.folder .cat-dot { margin: 0 4px; }
+.msglist-head .cat-dot { margin: 0 8px 0 0; }
+.cat-retention { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; font-size: 12px; color: var(--text-3, var(--text-2)); }
+.cat-edit { padding: 12px 14px; border-bottom: 1px solid var(--border-2); }
+.cat-edit:last-child { border-bottom: none; }
+.cat-colors { display: flex; gap: 6px; }
+.cat-swatch { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; }
+.cat-swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface, #fff) inset; }
+.snooze-row .btn .cat-dot { margin: 0 6px 0 0; }

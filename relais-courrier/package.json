@@ -1,0 +1,16 @@
+{
+  "name": "crymios-relais-courrier",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Relais de courrier personnel Crymios : reçoit le courrier d'un domaine, le chiffre à l'arrivée, le garde jusqu'à la relève.",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.12",
+    "wrangler": "^4.176.2"
+  }
+}

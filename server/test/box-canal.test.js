@@ -112,7 +112,7 @@ describe('box maison, étape 2 — appairage vérifié', () => {
 
   it('la box annonce sa clé de canal, et affiche le MÊME code que l\'appareil', async () => {
     premier = deposer(lea, marc, 'Pour le canal');
-    jeton = (await request(app).post('/api/box').set(auth(leaToken)).send({ nom: 'Box test' })).body.jeton;
+    jeton = (await request(app).post('/api/box').set(auth(leaToken)).send({ currentPassword: 'comet1234',  nom: 'Box test' })).body.jeton;
     lancerBox();
     await jusqua(async () => (await etat())?.cleCanal && (await connectee()));
     cleCanal = (await etat()).cleCanal;
@@ -156,7 +156,7 @@ describe('box maison, étape 2 — appairage vérifié', () => {
     });
 
     it('une fois oublié par le central, il se modifie chez la box', async () => {
-      await request(app).post('/api/box/oubli').set(auth(leaToken)).send({ actif: true });
+      await request(app).post('/api/box/oubli').set(auth(leaToken)).send({ actif: true, currentPassword: 'comet1234' });
       await jusqua(() => !db.prepare('SELECT 1 FROM mail_items WHERE id = ?').get(premier));
       await canal.http('GET', '/?folder=inbox'); // relève : la box apprend qu'elle détient seule
       const r = await canal.http('PATCH', `/${premier}`, { isStarred: true });
@@ -232,6 +232,15 @@ describe('box maison — la page de la box sur le réseau local', () => {
     expect(html).not.toContain('Pour le canal'); // aucun objet de message
     const etat = await (await fetch(`http://127.0.0.1:${port}/etat.json`)).json();
     expect(etat).toMatchObject({ connecteeAuCentral: true, central: base });
+    // Ce que fait la box : compteurs depuis le démarrage, derniers événements, sans adresse.
+    expect(etat.stats.connexionsAuCentral).toBeGreaterThanOrEqual(1);
+    expect(etat.stats.relevees).toBeGreaterThanOrEqual(1);
+    expect(etat.stats.canauxOuverts).toBeGreaterThanOrEqual(1);
+    expect(etat.messagesGardes).toBeGreaterThan(0);
+    expect(etat.evenements.some((v) => v.texte.includes('connectée au central'))).toBe(true);
+    expect(JSON.stringify(etat.evenements)).not.toMatch(/@comet\.mail|@crymios\.mail/);
+    expect(html).toContain('Ce que fait cette box');
+    expect(html).toContain('Derniers événements');
     expect((await fetch(`http://127.0.0.1:${port}/autre`)).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}/`, { method: 'POST' })).status).toBe(405);
   });
@@ -273,6 +282,41 @@ describe('box maison, étape 2 — stockage externe', () => {
 
   it('refuse un chemin qui n\'est pas un support proposé', async () => {
     await expect(canal.requete('stockage:sauvegarder', { volume: dossierBox })).rejects.toThrow(/introuvable/);
+  });
+
+  it('administration : santé, intégrité et réglages passent par le canal', async () => {
+    const sante = await canal.requete('systeme:sante');
+    expect(sante.machine.node).toBe(process.version);
+    expect(sante.memoire.totale).toBeGreaterThan(0);
+    expect(sante.disponibilite.box).toBeGreaterThanOrEqual(0);
+    expect(Array.isArray(sante.historiqueTemperature)).toBe(true);
+    expect(sante.evenements.length).toBeGreaterThan(0);
+
+    const integrite = await canal.requete('systeme:integrite', { complet: true });
+    const parId = Object.fromEntries(integrite.controles.map((c) => [c.id, c]));
+    expect(parId.base.ok).toBe(true);
+    expect(parId.support).toMatchObject({ ok: true });
+    expect(parId.support.mesures.ecritureMoS).toBeGreaterThan(0);
+    // Le test précédent a fait échouer une sauvegarde (support refusé) : le contrôle le dit,
+    // plutôt que de se fier à la réussite plus ancienne sur volA.
+    expect(parId.sauvegarde).toMatchObject({ ok: false, detail: expect.stringMatching(/introuvable/) });
+    expect(integrite.resultat).toBe('erreur');
+    await canal.requete('stockage:sauvegarder', { volume: volA });
+    const apres = await canal.requete('systeme:integrite', {});
+    expect(apres.controles.find((c) => c.id === 'sauvegarde')).toMatchObject({ ok: true, detail: expect.stringMatching(/lisible/) });
+    expect((await canal.requete('systeme:derniere-integrite')).resultat.faitLe).toBe(apres.faitLe);
+
+    const r = await canal.requete('systeme:reglages');
+    expect(r).toMatchObject({ pageLocale: true, sauvegardeHeures: { valeur: 24 }, sauvegardesGardees: { valeur: 7 } });
+    await expect(canal.requete('systeme:regler', { sauvegardeHeures: 2 })).rejects.toThrow(/entre 6 et 168/);
+    expect(await canal.requete('systeme:regler', { sauvegardeHeures: 12, alerteTemperature: 70, pageLocale: false }))
+      .toMatchObject({ pageLocale: false, sauvegardeHeures: { valeur: 12 }, alerteTemperature: { valeur: 70 } });
+    // Page masquée : le réseau de la maison ne la voit plus ; le canal, lui, reste ouvert.
+    const { adresses } = await canal.requete('reseau');
+    const port = new URL(adresses[0]).port;
+    expect((await fetch(`http://127.0.0.1:${port}/etat.json`)).status).toBe(404);
+    await canal.requete('systeme:regler', { pageLocale: true });
+    expect((await fetch(`http://127.0.0.1:${port}/etat.json`)).status).toBe(200);
   });
 
   it('restaure : la clé est ouverte sur l\'appareil, la box redémarre et retrouve tout', async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import Icon from '../components/Icon.jsx';
+import { tr } from '../i18n.js';
 
 const inFlight = (j) => j.status === 'pending' || j.status === 'claimed';
 
@@ -61,10 +62,10 @@ export default function Assistant() {
     }
   }
 
-  if (status === null) return <div className="pane"><div className="empty">Chargement…</div></div>;
+  if (status === null) return <div className="pane"><div className="empty">{tr("Chargement…")}</div></div>;
   if (!status.enabled) return (
-    <div className="pane"><div className="pane-head"><h2>Assistant IA</h2></div>
-      <div className="empty">L'assistant IA est <b>désactivé</b>. Un administrateur peut l'activer dans <b>Réglages → Assistant IA</b> — il tourne <b>via le connecteur</b>, sur l'IA de votre organisation.</div>
+    <div className="pane"><div className="pane-head"><h2>{tr("Assistant IA")}</h2></div>
+      <div className="empty">{tr("L'assistant IA est <1>désactivé</1>. Un administrateur peut l'activer dans <2>Réglages → Assistant IA</2> — il tourne <3>via le connecteur</3>, sur l'IA de votre organisation.", null, [<b />, <b />, <b />])}</div>
     </div>
   );
 
@@ -73,21 +74,19 @@ export default function Assistant() {
 
   return (
     <div className="pane" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <div className="pane-head"><h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="comet" size={18} /> Assistant IA</h2></div>
+      <div className="pane-head"><h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="comet" size={18} /> {tr("Assistant IA")}</h2></div>
       {blocked && (
         <div className="card" style={{ padding: 12, marginBottom: 10, borderLeft: '3px solid var(--danger)' }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Assistant indisponible sur ce serveur</div>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>{tr("Assistant indisponible sur ce serveur")}</div>
           <div className="setting-desc" style={{ margin: 0 }}>{status.reason}</div>
         </div>
       )}
       <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '4px 2px' }}>
         {jobs.length === 0 && !blocked && (
           <div className="empty">
-            Posez une question — l'IA de votre organisation (via le connecteur) y répondra.
+            {tr("Posez une question — l'IA de votre organisation (via le connecteur) y répondra.")}
             <div className="setting-desc" style={{ marginTop: 10 }}>
-              À la différence du courrier et des canaux, cet assistant n'est <b>pas chiffré de bout en bout</b> :
-              vos questions et leurs réponses transitent en clair par le serveur de votre organisation, qui les
-              conserve. Elles ne quittent pas votre organisation, mais n'y écrivez rien que le serveur ne doive voir.
+              {tr("À la différence du courrier et des canaux, cet assistant n'est <1>pas chiffré de bout en bout</1> : vos questions et leurs réponses transitent en clair par le serveur de votre organisation, qui les conserve. Elles ne quittent pas votre organisation, mais n'y écrivez rien que le serveur ne doive voir.", null, [<b />])}
             </div>
           </div>
         )}
@@ -97,8 +96,8 @@ export default function Assistant() {
             <div className="chat-msg"><div className="bubble">
               <div className="txt" style={{ whiteSpace: 'pre-wrap' }}>
                 {j.status === 'done' ? j.answer
-                  : j.status === 'error' ? <span style={{ color: 'var(--danger)' }}>⚠ {j.error || 'Échec'}</span>
-                  : <span className="meta" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>L'assistant réfléchit… <span className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} /></span>}
+                  : j.status === 'error' ? <span style={{ color: 'var(--danger)' }}>⚠ {j.error || tr("Échec")}</span>
+                  : <span className="meta" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>{tr("L'assistant réfléchit…")} <span className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} /></span>}
               </div>
             </div></div>
           </div>
@@ -106,7 +105,7 @@ export default function Assistant() {
       </div>
       <form onSubmit={ask} className="chat-composer">
         <input value={text} onChange={(e) => setText(e.target.value)} disabled={blocked}
-          placeholder={blocked ? 'Assistant sans moteur IA — question impossible' : 'Votre question…'} autoFocus />
+          placeholder={blocked ? tr("Assistant sans moteur IA — question impossible") : tr("Votre question…")} autoFocus />
         <button className="btn" disabled={busy || blocked}><Icon name="send" size={16} /></button>
       </form>
     </div>

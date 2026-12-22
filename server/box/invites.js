@@ -42,6 +42,15 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 export const OUVERTURES = ['moi', 'invites'];
 export const INVITATION_QUOTA_DEFAUT = 200 * 1024 * 1024;
 export const INVITATION_BOITES_DEFAUT = 100;
+/**
+ * Deux façons de partager la place entre invités, au choix du propriétaire (panneau de la box) :
+ *  - « individuel » (par défaut) : chaque invitation a son plafond, réglable une à une ;
+ *  - « collectif » : un seul espace commun pour tous les invités, quelle que soit l'invitation.
+ */
+export const MODES_QUOTA = ['individuel', 'collectif'];
+export const QUOTA_COLLECTIF_DEFAUT = 1_000_000_000; // en unités décimales, comme l'affichage (1 Gio s'affichait « 1.1 Go »)
+export const QUOTA_MIN = 10 * 1024 * 1024;
+export const QUOTA_MAX = 1024 ** 4;
 /** Objets rendus au plus par une lecture relayée : la réponse traverse le tunnel (16 Mio). */
 export const LECTURE_RELAYEE_MAX = 10;
 
@@ -108,12 +117,89 @@ export function relaisInvites({ db, depot, lireEtat, ecrireEtat, adresseRelais, 
 
   // Débit : une fenêtre d'une minute par invitation, en mémoire (une box redémarrée repart à zéro).
   const fenetres = new Map();
+  // Le débit se règle aussi depuis le panneau de la box (box_etat 'invites_debit').
+  const debit = () => entier(lireEtat('invites_debit'), debitParMinute, 100_000);
   function debitDepasse(id) {
     const minute = Math.floor(maintenant() / 60_000);
     const f = fenetres.get(id);
     if (!f || f.minute !== minute) { fenetres.set(id, { minute, n: 1 }); return false; }
     f.n += 1;
-    return f.n > debitParMinute;
+    return f.n > debit();
+  }
+
+  // ── Quotas : individuels ou collectif ──────────────────────────────────────
+  const modeQuota = () => (lireEtat('quota_mode') === 'collectif' ? 'collectif' : 'individuel');
+  const quotaCollectif = () => entier(lireEtat('quota_collectif'), QUOTA_COLLECTIF_DEFAUT, QUOTA_MAX);
+  const espaceTousInvites = () => db.prepare(`SELECT COALESCE(SUM(d.utilise), 0) AS n FROM box_boites_invites b
+    JOIN depot_boites d ON d.boite = b.boite`).get().n;
+  /** La place qu'une invitation peut occuper au plus, selon le mode choisi. */
+  const plafond = (inv) => (modeQuota() === 'collectif' ? quotaCollectif() : inv.quota);
+
+  /**
+   * Recale le plafond des boîtes déjà ouvertes après un changement de quota : chaque boîte
+   * a reçu le sien à sa création, et sans ce recalage, relever le plafond d'une invitation
+   * ne servirait à rien tant que l'invité n'ouvre pas de nouvelle boîte. Une boîte ordinaire
+   * reste du transit (50 Mo au plus) ; la sauvegarde peut occuper tout le plafond.
+   */
+  function recalerBoites(id = null) {
+    const invs = id ? db.prepare('SELECT * FROM box_invitations WHERE id = ?').all(id) : db.prepare('SELECT * FROM box_invitations').all();
+    for (const inv of invs) {
+      const max = plafond(inv);
+      db.prepare(`UPDATE depot_boites SET quota = CASE WHEN (SELECT garde FROM box_boites_invites WHERE boite = depot_boites.boite) = 1
+        THEN ? ELSE ? END WHERE boite IN (SELECT boite FROM box_boites_invites WHERE invitation = ?)`)
+        .run(max, Math.min(depot.QUOTA_DEFAUT, max), inv.id);
+    }
+  }
+
+  function quotas() {
+    return { mode: modeQuota(), collectif: quotaCollectif(), utiliseParTous: espaceTousInvites(), debitParMinute: debit() };
+  }
+
+  /**
+   * Règle le partage de la place. Passer en collectif ne touche à rien de ce qui est déjà
+   * déposé : si l'espace commun est plus petit que ce qu'occupent déjà les invités, ils
+   * peuvent encore relever et vider, mais plus rien n'entre jusqu'à repasser dessous.
+   */
+  function reglerQuotas({ mode, collectif, debitParMinute: d } = {}) {
+    if (mode != null) {
+      if (!MODES_QUOTA.includes(mode)) throw new Error('Mode de quota inconnu (individuel ou collectif).');
+      ecrireEtat('quota_mode', mode);
+    }
+    if (collectif != null) {
+      const n = Number(collectif);
+      if (!Number.isSafeInteger(n) || n < QUOTA_MIN || n > QUOTA_MAX) throw new Error('Espace commun invalide : entre 10 Mo et 1 To.');
+      ecrireEtat('quota_collectif', n);
+    }
+    if (d != null) {
+      const n = Number(d);
+      if (!Number.isSafeInteger(n) || n < 10 || n > 100_000) throw new Error('Débit invalide : entre 10 et 100 000 demandes par minute.');
+      ecrireEtat('invites_debit', n);
+    }
+    if (mode != null || collectif != null) recalerBoites();
+    return quotas();
+  }
+
+  /** Change le plafond, le nombre de boîtes ou le nom d'une invitation existante. */
+  function modifierInvitation(reference, { quota, boitesMax, nom } = {}) {
+    const id = String(reference || '');
+    if (!HEX16.test(id) || !db.prepare('SELECT 1 FROM box_invitations WHERE id = ?').get(id)) throw new Error('Invitation inconnue.');
+    if (quota != null) {
+      const n = Number(quota);
+      if (!Number.isSafeInteger(n) || n < QUOTA_MIN || n > 10 * 1024 ** 3) throw new Error('Plafond invalide : entre 10 Mo et 10 Go.');
+      db.prepare('UPDATE box_invitations SET quota = ? WHERE id = ?').run(n, id);
+      recalerBoites(id);
+    }
+    if (boitesMax != null) {
+      const n = Number(boitesMax);
+      if (!Number.isSafeInteger(n) || n < 1 || n > 10_000) throw new Error('Nombre de boîtes invalide : entre 1 et 10 000.');
+      db.prepare('UPDATE box_invitations SET boites_max = ? WHERE id = ?').run(n, id);
+    }
+    if (nom != null) {
+      const libelle = String(nom).trim().slice(0, 80);
+      if (!libelle) throw new Error('Le nom ne peut pas être vide.');
+      db.prepare('UPDATE box_invitations SET nom = ? WHERE id = ?').run(libelle, id);
+    }
+    return listerInvitations().find((i) => i.reference === id);
   }
 
   /** Crée une invitation. Le code n'est rendu QU'ICI : la box n'en garde que l'empreinte. */
@@ -185,10 +271,11 @@ export function relaisInvites({ db, depot, lireEtat, ecrireEtat, adresseRelais, 
     // Une seule sauvegarde par invitation : une seconde doublerait la place prise sans rien
     // protéger de plus. Pour repartir de zéro, l'invité ferme d'abord l'ancienne.
     if (garde && sauvegardeDe(inv.id)) return { statut: 409, corps: { error: 'Une sauvegarde est déjà ouverte pour cette invitation.' } };
-    const quota = garde ? Math.min(Number(corps?.quota) || inv.quota, inv.quota) : Math.min(Number(corps?.quota) || depot.QUOTA_DEFAUT, inv.quota);
+    const max = plafond(inv);
+    const quota = garde ? Math.min(Number(corps?.quota) || max, max) : Math.min(Number(corps?.quota) || depot.QUOTA_DEFAUT, max);
     const r = depot.creerBoite({
       boite: corps?.boite, empreintes: corps?.empreintes, quota, createur: `invitation:${inv.id}`,
-      ...(garde ? { quotaMax: inv.quota } : {}),
+      ...(garde ? { quotaMax: max } : {}),
     });
     db.prepare('INSERT INTO box_boites_invites (boite, invitation, garde) VALUES (?, ?, ?)').run(r.boite, inv.id, garde ? 1 : 0);
     // `garde: true` dans la réponse : l'appareil sait que cette box connaît la sauvegarde. Une box
@@ -206,7 +293,11 @@ export function relaisInvites({ db, depot, lireEtat, ecrireEtat, adresseRelais, 
     const dejaVu = db.prepare(`SELECT 1 FROM depot_objets WHERE boite = ? AND objet = ?
                                UNION ALL SELECT 1 FROM depot_tombes WHERE boite = ? AND objet = ?`).get(boite, objet, boite, objet);
     const taille = Buffer.from(String(corps?.chiffre || ''), 'base64').length;
-    if (!dejaVu && espaceUtilise(inv.id) + taille > inv.quota) return { statut: 507, corps: { error: 'Invitation pleine.' } };
+    if (!dejaVu) {
+      if (modeQuota() === 'collectif') {
+        if (espaceTousInvites() + taille > quotaCollectif()) return { statut: 507, corps: { error: 'Espace commun des invités plein.' } };
+      } else if (espaceUtilise(inv.id) + taille > inv.quota) return { statut: 507, corps: { error: 'Invitation pleine.' } };
+    }
     const garde = !!db.prepare('SELECT garde FROM box_boites_invites WHERE boite = ?').get(boite)?.garde;
     return { statut: 200, corps: depot.deposer({ boite, secret, objet, chiffre: corps?.chiffre, sansEcheance: garde }) };
   }
@@ -247,5 +338,5 @@ export function relaisInvites({ db, depot, lireEtat, ecrireEtat, adresseRelais, 
     }
   }
 
-  return { ouvertA, reglerOuverture, creerInvitation, listerInvitations, revoquerInvitation, traiter };
+  return { ouvertA, reglerOuverture, creerInvitation, listerInvitations, revoquerInvitation, traiter, quotas, reglerQuotas, modifierInvitation };
 }

@@ -16,6 +16,9 @@ const { creerGardeInstallation } = require('./maj-installation.cjs');
 const { installerCanalLocal } = require('./canal-local.cjs');
 const { installerArchiveUsb } = require('./archive-usb.cjs');
 const { installerCourrierLocal } = require('./courrier-local.cjs');
+const { installerRelaisCourrier } = require('./relais-courrier.cjs');
+const { installerAssistant } = require('./installer-relais.cjs');
+const { chercherServeurs } = require('./serveurs-locaux.cjs');
 const { rangerAnciensRaccourcis } = require('./raccourcis.cjs');
 
 // L'application s'appelle désormais Crymios, mais son dossier de données garde le nom « Comet ».
@@ -76,8 +79,25 @@ function normaliserServeur(saisie) {
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) return null;
   return u.origin;
 }
-const serveurChoisi = () => process.env.COMET_REMOTE_URL || readPrefs().serverUrl || SERVEUR_DEFAUT;
-// Fixé au démarrage (app.whenReady) : les préférences ne sont lisibles qu'à partir de là.
+// Premier lancement : aucun serveur retenu → l'écran de choix s'ouvre, le serveur par défaut
+// proposé en tête. Une installation d'avant cet écran gardait le serveur par défaut sans
+// l'avoir choisi : on le lui retient, pour qu'une mise à jour ne lui repose pas la question.
+// On la reconnaît à son stockage local (elle a déjà ouvert une page) ET à l'absence de la
+// marque `choixPropose` : Electron crée aussi ce stockage en affichant l'écran de choix, et
+// quelqu'un qui l'a fermé sans choisir doit le retrouver au lancement suivant.
+function serveurChoisi() {
+  if (process.env.COMET_REMOTE_URL) return process.env.COMET_REMOTE_URL;
+  const prefs = readPrefs();
+  if (prefs.serverUrl) return prefs.serverUrl;
+  if (!SERVEUR_DEFAUT || prefs.choixPropose) return '';
+  if (fs.existsSync(path.join(app.getPath('userData'), 'Local Storage'))) {
+    prefs.serverUrl = SERVEUR_DEFAUT; writePrefs(prefs);
+    return SERVEUR_DEFAUT;
+  }
+  prefs.choixPropose = true; writePrefs(prefs);
+  return '';
+}
+// Fixé au démarrage (app.whenReady).
 let REMOTE = '';
 const PAGE_CHOIX = path.join(__dirname, 'choisir-serveur.html');
 const URL_CHOIX = pathToFileURL(PAGE_CHOIX).href;
@@ -90,7 +110,7 @@ let localCharge = false;
 // dont elle a besoin. Toute autre page (fenêtre de connexion d'un tiers, page
 // extérieure, cadre intégré) est refusée, même si elle a hérité du preload.
 const originesConfiance = () => [REMOTE, localCharge ? LOCAL : ''];
-const CANAUX_CHOIX = ['serveur:get', 'serveur:tester', 'serveur:utiliser', 'window:minimize', 'window:maximize', 'window:close', 'window:isMaximized'];
+const CANAUX_CHOIX = ['serveur:get', 'serveur:tester', 'serveur:utiliser', 'serveur:chercher', 'window:minimize', 'window:maximize', 'window:close', 'window:isMaximized'];
 const expediteurOk = (e, canal) => expediteurAutorise({
   adresse: e?.senderFrame?.url || '', origines: originesConfiance(), pageChoix: URL_CHOIX, canal, canauxChoix: CANAUX_CHOIX,
 });
@@ -125,7 +145,12 @@ async function testerServeur(origine) {
   }
 }
 
-gardeHandle('serveur:get', () => ({ actuel: REMOTE || '', impose: !!process.env.COMET_REMOTE_URL }));
+gardeHandle('serveur:get', () => ({ actuel: REMOTE || '', impose: !!process.env.COMET_REMOTE_URL, defaut: SERVEUR_DEFAUT }));
+// Serveurs Crymios qui s'annoncent sur le réseau local. Une proposition seulement : la page
+// montre l'adresse exacte, et la retenir passe par la même vérification qu'une saisie.
+gardeHandle('serveur:chercher', async () => {
+  try { return { ok: true, serveurs: await chercherServeurs() }; } catch { return { ok: true, serveurs: [] }; }
+});
 gardeHandle('serveur:tester', async (_e, saisie) => {
   const origine = normaliserServeur(saisie);
   if (!origine) return { ok: false, raison: 'Adresse invalide. Exemple : comet.mon-domaine.fr (https obligatoire hors réseau local).' };
@@ -137,6 +162,10 @@ gardeHandle('serveur:utiliser', async (_e, saisie) => {
   const test = await testerServeur(origine);
   if (!test.ok) return test;
   const prefs = readPrefs(); prefs.serverUrl = origine; writePrefs(prefs);
+  // Un serveur du réseau local en http:// n'est pas un « contexte sûr » pour Chromium : la
+  // page n'y aurait pas WebCrypto, donc aucun chiffrement de bout en bout. L'exception se
+  // déclare au lancement (originePeuSure plus bas) : on redémarre l'app pour l'ouvrir.
+  if (originePeuSure(origine)) { setTimeout(() => { app.relaunch(); app.exit(0); }, 300); return { ok: true, origine, redemarrage: true }; }
   REMOTE = origine;
   localCharge = false;
   setupAutoUpdate();
@@ -304,6 +333,21 @@ const PREF_FILE = () => path.join(app.getPath('userData'), 'comet-desktop.json')
 function readPrefs() { try { return JSON.parse(fs.readFileSync(PREF_FILE(), 'utf8')); } catch { return {}; } }
 function writePrefs(p) { try { fs.writeFileSync(PREF_FILE(), JSON.stringify(p)); } catch {} }
 
+// Serveur en http:// sur le réseau local (pas la boucle locale, déjà sûre pour Chromium).
+// Seule cette origine EXACTE, déjà vérifiée et choisie, est traitée comme sûre : sans quoi la
+// page n'aurait pas WebCrypto. Le trafic, lui, reste en clair sur le réseau local ; l'écran de
+// choix le dit avant qu'on la retienne. À déclarer avant que l'app soit prête.
+function originePeuSure(o) {
+  try {
+    const u = new URL(o);
+    return u.protocol === 'http:' && !/^(localhost|127\.|\[::1\])/.test(u.hostname);
+  } catch { return false; }
+}
+{
+  const o = normaliserServeur(process.env.COMET_REMOTE_URL || readPrefs().serverUrl || '');
+  if (o && originePeuSure(o)) app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', o);
+}
+
 function applyAutoStart(enabled) {
   try {
     const settings = app.isPackaged
@@ -334,6 +378,10 @@ installerArchiveUsb({
 
 // Remise directe : la copie du courrier gardée sur ce PC (desktop/courrier-local.cjs).
 installerCourrierLocal({ gardeHandle, racine: () => app.getPath('userData'), lirePrefs: readPrefs, ecrirePrefs: writePrefs });
+
+// Relais de courrier personnel : la relève du domaine de la personne, sans le serveur.
+const { noter } = installerRelaisCourrier({ gardeHandle, lirePrefs: readPrefs, ecrirePrefs: writePrefs });
+installerAssistant({ gardeHandle, noter, ouvrir: (u) => shell.openExternal(u) });
 
 gardeHandle('autostart:get', () => { try { return app.getLoginItemSettings().openAtLogin; } catch { return false; } });
 gardeHandle('autostart:set', (_e, enabled) => {

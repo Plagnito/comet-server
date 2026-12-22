@@ -34,10 +34,12 @@ function admissible(ip, protocole, autoriserPrive) {
 
 /**
  * @param {string} url
- * @param {{ methode?: string, entetes?: object, corps?: Buffer|string, autoriserPrive?: boolean }} o
- * @returns {Promise<{ statut: number, entetes: object, corps: Buffer }>}
+ * @param {{ methode?: string, entetes?: object, corps?: Buffer|string, autoriserPrive?: boolean, flux?: boolean }} o
+ * @returns {Promise<{ statut: number, entetes: object, corps: Buffer }>}  ou, avec `flux`,
+ *   { statut, entetes, flux } : la réponse se lit en flux (contenu d'un fichier partagé), sans
+ *   plafond de taille ; le délai s'applique alors à chaque silence de la connexion.
  */
-export function appeler(url, { methode = 'GET', entetes = {}, corps = null, autoriserPrive = false, reponseMax = LIMITES.reponseMax, delai = LIMITES.delai } = {}) {
+export function appeler(url, { methode = 'GET', entetes = {}, corps = null, autoriserPrive = false, reponseMax = LIMITES.reponseMax, delai = LIMITES.delai, flux = false } = {}) {
   let u;
   try { u = new URL(url); } catch { return Promise.reject(new ErreurReseau('adresse invalide', 'adresse')); }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return Promise.reject(new ErreurReseau('protocole refusé', 'protocole'));
@@ -78,6 +80,7 @@ export function appeler(url, { methode = 'GET', entetes = {}, corps = null, auto
         res.resume();
         return reject(new ErreurReseau('redirection refusée', 'redirection'));
       }
+      if (flux) return resolve({ statut: res.statusCode, entetes: res.headers, flux: res });
       const morceaux = []; let taille = 0;
       res.on('data', (m) => {
         taille += m.length;

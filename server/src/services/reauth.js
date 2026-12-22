@@ -72,3 +72,34 @@ export function securityChange(req, mutation, { proof = 'password-factor', valid
     throw error;
   }
 }
+
+/**
+ * Preuve fraîche SANS fermer les sessions : mot de passe actuel, plus le second facteur s'il
+ * est actif (code, code de secours ou passkey vérifiée par le middleware `preuvePasskey`).
+ * Pour un geste qui crée un accès durable au courrier sans changer l'identité du compte
+ * (relier une box maison) : le faire avec une session volée seule ne doit pas suffire
+ * (audit du 30/11/2026, F-E31D40), mais déconnecter tous les appareils à chaque fois serait
+ * disproportionné. Les échecs comptent dans la même limite que les autres preuves.
+ */
+export function preuveFraiche(req) {
+  const body = req.body || {};
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const user = userForSession(req.authPayload);
+    if (!user) throw new AppError('Session révoquée', { status: 401, code: 'session_revoked' });
+    assertProofAllowed(user.id, 'change');
+    const password = body.currentPassword;
+    const passwordOk = user.password_set && typeof password === 'string' && password.length <= 200 && verifyPassword(password, user.password_hash);
+    if (!passwordOk) throw denied();
+    if (user.totp_enabled && !(user.totp_secret && verifyTotp(user.totp_secret, body.currentCode))
+      && !consommerAssertion(req.preuvePasskey, user.id)
+      && !consumeRecoveryCode(user, body.currentCode)) throw denied();
+    clearProofFailures(user.id, 'change');
+    db.exec('COMMIT');
+    return user;
+  } catch (error) {
+    if (error.code === 'reauth_required') { failedProof(req.user.id, 'change'); db.exec('COMMIT'); }
+    else db.exec('ROLLBACK');
+    throw error;
+  }
+}

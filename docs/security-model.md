@@ -173,5 +173,18 @@ an administrator compares fingerprints. Protocol details (in French):
 ## What is visible to the server
 
 Who writes to whom, when, and the size of messages; which channels exist and who is in
-them; presence and free/busy for people you work with. Notes, contacts, calendar events,
-tasks, boards and pipelines are **not** end-to-end encrypted: they are stored in clear text.
+them; presence and free/busy for people you work with. Notes, contacts, boards and
+pipelines are **not** end-to-end encrypted: they are stored in clear text.
+
+**Calendar and tasks** (since 30/11/2026): the title, description and location of an event,
+and the title and notes of a task, are encrypted on the device with a key drawn for that
+item and wrapped for each reader (the owner, the invitees, the person a task is assigned
+to), exactly like mail. The server stores the envelope and hands each account only its own
+wrapped key (`server/src/util/enveloppe-contenu.js`, `client/src/agenda-chiffre.js`). It
+still sees, by design: start and end times, recurrence, all-day flag, color, room,
+reminder delay, invitees and their answers, a task's due date, priority and completion —
+it needs them for reminders, room booking and free/busy. Reminders it sends say "an event
+at 14:00", not its title. Events imported from an external calendar stay in clear (they
+already exist there), and encrypted events are never synchronized to it. Items created before
+this change are encrypted by the owner's device the next time it opens the calendar or the
+task list; overrides of a single occurrence made before that stay in clear.

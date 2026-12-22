@@ -8,9 +8,10 @@ import { useAuth } from '../auth.jsx';
 import { decryptMessage, verifierContenu } from '../crypto.js';
 import { dateDe, mbox } from '../export-mbox.js';
 import Icon from './Icon.jsx';
+import { tr, locale } from '../i18n.js';
 
-const LIBELLES = { 0: 'Tout conserver', 6: '6 mois', 12: '12 mois', 24: '24 mois' };
-const jour = (s) => dateDe(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+const LIBELLES = { 0: tr("Tout conserver"), 6: tr("6 mois"), 12: tr("12 mois"), 24: tr("24 mois") };
+const jour = (s) => dateDe(s).toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' });
 const PLUS_TARD = 'comet.conservation.plusTard';
 
 /**
@@ -57,16 +58,16 @@ function useExport() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   async function lancer({ tout }) {
-    if (!privateKey) { setMsg('Déverrouillez d’abord votre courrier.'); return; }
-    if (!window.confirm('L’archive sera enregistrée EN CLAIR sur cet appareil : quiconque y a accès pourra la lire. Continuer ?')) return;
-    setBusy(true); setMsg('Préparation…');
+    if (!privateKey) { setMsg(tr("Déverrouillez d’abord votre courrier.")); return; }
+    if (!window.confirm(tr("L’archive sera enregistrée EN CLAIR sur cet appareil : quiconque y a accès pourra la lire. Continuer ?"))) return;
+    setBusy(true); setMsg(tr("Préparation…"));
     try {
-      const r = await exporterCourrier({ privateKey, tout, surProgres: (n) => setMsg(`${n} message(s) traité(s)…`) });
-      if (!r.nombre) { setMsg(r.illisibles ? `${r.illisibles} message(s) illisible(s) sur cet appareil, rien à exporter.` : 'Rien à exporter.'); return; }
+      const r = await exporterCourrier({ privateKey, tout, surProgres: (n) => setMsg(tr("{n} message(s) traité(s)…", { n })) });
+      if (!r.nombre) { setMsg(r.illisibles ? tr("{illisibles} message(s) illisible(s) sur cet appareil, rien à exporter.", { illisibles: r.illisibles }) : tr("Rien à exporter.")); return; }
       enregistrer(r.texte, `comet-courrier-${new Date().toISOString().slice(0, 10)}.mbox`);
-      setMsg(`${r.nombre} message(s) exporté(s)${r.illisibles ? `, ${r.illisibles} illisible(s)` : ''}. Le fichier .mbox s’ouvre dans Thunderbird ou Apple Mail.`);
+      setMsg(tr("{nombre} message(s) exporté(s){v2}. Le fichier .mbox s’ouvre dans Thunderbird ou Apple Mail.", { nombre: r.nombre, v2: r.illisibles ? `, ${r.illisibles} illisible(s)` : '' }));
     } catch (e) {
-      setMsg(`Export impossible : ${e.message || e}`);
+      setMsg(tr("Export impossible : {v1}", { v1: e.message || e }));
     } finally { setBusy(false); }
   }
   return { busy, msg, lancer };
@@ -81,7 +82,7 @@ export default function ConservationCourrier() {
 
   async function choisir(mois) {
     if (mois > 0 && (etat.mois === null || etat.mois === 0 || mois < etat.mois)
-      && !window.confirm(`Le courrier chiffré de plus de ${LIBELLES[mois]} sera effacé du serveur, pour toutes vos copies (vos correspondants gardent les leurs). L’effacement commence dans ${etat.preavisJours} jours : exportez d’ici là ce que vous voulez garder. Confirmer ?`)) return;
+      && !window.confirm(tr("Le courrier chiffré de plus de {v1} sera effacé du serveur, pour toutes vos copies (vos correspondants gardent les leurs). L’effacement commence dans {preavisJours} jours : exportez d’ici là ce que vous voulez garder. Confirmer ?", { v1: LIBELLES[mois], preavisJours: etat.preavisJours }))) return;
     setErr('');
     try { setEtat(await api.put('/conservation', { mois })); } catch (e) { setErr(e.message || String(e)); }
   }
@@ -96,20 +97,19 @@ export default function ConservationCourrier() {
       <div className="conservation-tete">
         <div className="conservation-pictogramme"><Icon name="clock" size={19} /></div>
         <div>
-          <div className="conservation-titre">Conservation du courrier chiffré</div>
+          <div className="conservation-titre">{tr("Conservation du courrier chiffré")}</div>
           <div className="conservation-raison">
-            Le courrier qui n’existe plus ne peut plus fuir. Si votre clé privée est un jour volée, seul le
-            courrier encore stocké sur le serveur est exposé.
+            {tr("Le courrier qui n’existe plus ne peut plus fuir. Si votre clé privée est un jour volée, seul le courrier encore stocké sur le serveur est exposé.")}
           </div>
         </div>
       </div>
 
-      <div className="conservation-etiquette" id="conservation-duree">Durée de conservation sur le serveur</div>
+      <div className="conservation-etiquette" id="conservation-duree">{tr("Durée de conservation sur le serveur")}</div>
       <div className="segments" role="group" aria-labelledby="conservation-duree">
         {etat.choix.map((m) => (
           <button key={m} type="button" className="segment" aria-pressed={etat.mois === m}
             onClick={() => { if (etat.mois !== m) choisir(m); }}>
-            {LIBELLES[m] || `${m} mois`}
+            {LIBELLES[m] || tr("{m} mois", { m })}
           </button>
         ))}
       </div>
@@ -117,31 +117,29 @@ export default function ConservationCourrier() {
       <div className={`encart-etat ${ton}`} role="status">
         <Icon name={ton === 'alerte' ? 'alert' : ton === 'neutre' ? 'info' : 'clock'} size={16} />
         <div>
-          {ton === 'neutre' && <><b>Pas encore choisi.</b> Rien n’est effacé : tout votre courrier chiffré reste sur le serveur.</>}
-          {ton === 'alerte' && <><b>Tout est conservé.</b> Votre ancien courrier reste exposé à une fuite future.</>}
+          {ton === 'neutre' && <>{tr("<1>Pas encore choisi.</1> Rien n’est effacé : tout votre courrier chiffré reste sur le serveur.", null, [<b />])}</>}
+          {ton === 'alerte' && <>{tr("<1>Tout est conservé.</1> Votre ancien courrier reste exposé à une fuite future.", null, [<b />])}</>}
           {ton === 'accent' && (
             <>
               {etat.actifLe && dateDe(etat.actifLe) > new Date()
-                ? <>Effacement actif à partir du <b>{jour(etat.actifLe)}</b> (préavis de {etat.preavisJours} jours).</>
-                : <>Le courrier chiffré de plus de {LIBELLES[etat.mois]} est effacé automatiquement.</>}
-              {nombre > 0 && <><br /><b>{nombre === 1 ? '1 message' : `${nombre} messages`}</b> {nombre === 1 ? 'sera effacé' : 'seront effacés'} à partir du {jour(etat.echeance.premiere)} — exportez ce que vous voulez garder.</>}
+                ? <>{tr("Effacement actif à partir du <1>{v1}</1> (préavis de {preavisJours} jours).", { v1: jour(etat.actifLe), preavisJours: etat.preavisJours }, [<b />])}</>
+                : <>{tr("Le courrier chiffré de plus de {v1} est effacé automatiquement.", { v1: LIBELLES[etat.mois] })}</>}
+              {nombre > 0 && <><br />{tr("<1>{v1}</1>  {v2} à partir du {v3} — exportez ce que vous voulez garder.", { v1: nombre === 1 ? '1 message' : `${nombre} messages`, v2: nombre === 1 ? tr("sera effacé") : tr("seront effacés"), v3: jour(etat.echeance.premiere) }, [<b />])}</>}
             </>
           )}
         </div>
       </div>
 
       <div className="conservation-actions">
-        {nombre > 0 && <button className="btn" disabled={exp.busy} onClick={() => exp.lancer({ tout: false })}><Icon name="download" size={15} /> Exporter ce qui va être effacé</button>}
-        <button className="btn ghost" disabled={exp.busy} onClick={() => exp.lancer({ tout: true })}><Icon name="download" size={15} /> Tout exporter (.mbox)</button>
+        {nombre > 0 && <button className="btn" disabled={exp.busy} onClick={() => exp.lancer({ tout: false })}><Icon name="download" size={15} /> {tr("Exporter ce qui va être effacé")}</button>}
+        <button className="btn ghost" disabled={exp.busy} onClick={() => exp.lancer({ tout: true })}><Icon name="download" size={15} /> {tr("Tout exporter (.mbox)")}</button>
       </div>
       {(exp.msg || err) && <div className="conservation-message" style={err ? { color: 'var(--danger)' } : undefined}>{err || exp.msg}</div>}
 
       <div className="conservation-note">
         <Icon name="lock" size={13} />
         <div>
-          L’effacement repose sur l’honnêteté du serveur : un serveur malveillant pourrait garder des copies. Il
-          protège contre le vol de vos clés plus tard, pas contre le serveur lui-même. Le courrier venu de
-          l’extérieur en clair n’est pas concerné.
+          {tr("L’effacement repose sur l’honnêteté du serveur : un serveur malveillant pourrait garder des copies. Il protège contre le vol de vos clés plus tard, pas contre le serveur lui-même. Le courrier venu de l’extérieur en clair n’est pas concerné.")}
         </div>
       </div>
     </div>
@@ -166,17 +164,18 @@ export function BandeauConservation({ onReglages }) {
       <div className="bandeau-pictogramme"><Icon name={aChoisir ? 'info' : 'clock'} size={16} /></div>
       <div className="bandeau-texte">
         {aChoisir ? (
-          <><b>Combien de temps garder votre courrier chiffré ?</b><span>Le courrier effacé du serveur ne peut plus fuir.</span></>
+          <>{tr("<1>Combien de temps garder votre courrier chiffré ?</1><2>Le courrier effacé du serveur ne peut plus fuir.</2>", null, [<b />, <span />])}</>
         ) : (
-          <><b>{etat.echeance.nombre === 1 ? '1 message chiffré' : `${etat.echeance.nombre} messages chiffrés`} bientôt effacé{etat.echeance.nombre === 1 ? '' : 's'}</b>
-            <span>À partir du {jour(etat.echeance.premiere)}. Exportez ce que vous voulez garder.</span></>
+          <>{etat.echeance.nombre === 1
+            ? tr("<1>1 message chiffré bientôt effacé</1><2>À partir du {v3}. Exportez ce que vous voulez garder.</2>", { v3: jour(etat.echeance.premiere) }, [<b />, <span />])
+            : tr("<1>{nombre} messages chiffrés bientôt effacés</1><2>À partir du {v3}. Exportez ce que vous voulez garder.</2>", { nombre: etat.echeance.nombre, v3: jour(etat.echeance.premiere) }, [<b />, <span />])}</>
         )}
         {exp.msg && <span className="bandeau-message">{exp.msg}</span>}
       </div>
       <div className="bandeau-actions">
-        {imminent && <button className="btn" disabled={exp.busy} onClick={() => exp.lancer({ tout: false })}><Icon name="download" size={14} /> Exporter</button>}
-        <button className="btn ghost" onClick={onReglages}>{aChoisir ? 'Choisir' : 'Réglages'}</button>
-        <button className="bandeau-plus-tard" onClick={plusTard}>Plus tard</button>
+        {imminent && <button className="btn" disabled={exp.busy} onClick={() => exp.lancer({ tout: false })}><Icon name="download" size={14} /> {tr("Exporter")}</button>}
+        <button className="btn ghost" onClick={onReglages}>{aChoisir ? tr("Choisir") : tr("Réglages")}</button>
+        <button className="bandeau-plus-tard" onClick={plusTard}>{tr("Plus tard")}</button>
       </div>
     </div>
   );

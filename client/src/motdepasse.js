@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Politique de mot de passe, appliquée SUR L'APPAREIL.
 //
 // Avec la connexion protégée (KDF v2, cf. crypto.js), le serveur ne voit plus jamais le
@@ -13,10 +14,10 @@ export const MIN_SCORE = 2;
 
 export async function verifierForceMotDePasse(motDePasse, indices = []) {
   const pw = String(motDePasse || '');
-  if (pw.length < MIN_LEN) throw new Error(`Mot de passe : ${MIN_LEN} caractères minimum`);
+  if (pw.length < MIN_LEN) throw new Error(tr("Mot de passe : {MIN_LEN} caractères minimum", { MIN_LEN }));
   const { default: zxcvbn } = await import('zxcvbn');
   const { score } = zxcvbn(pw, indices.filter(Boolean).map((x) => String(x)));
   if (score < MIN_SCORE) {
-    throw new Error('Mot de passe trop faible (trop courant ou prévisible). Variez les caractères et évitez les mots, noms et dates évidents.');
+    throw new Error(tr("Mot de passe trop faible (trop courant ou prévisible). Variez les caractères et évitez les mots, noms et dates évidents."));
   }
 }

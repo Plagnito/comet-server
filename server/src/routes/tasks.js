@@ -3,12 +3,14 @@ import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 
 import { adresseEnregistree } from '../services/address-reservation.js';
+import { validerEnveloppe, vuePour } from '../util/enveloppe-contenu.js';
 const router = Router();
 router.use(authRequired);
 
 const userBrief = (id) => {
   if (!id) return null;
-  const u = db.prepare('SELECT id, display_name AS displayName, avatar_color AS avatarColor FROM users WHERE id = ?').get(id);
+  // L'adresse sert à l'appareil pour chiffrer la tâche pour son propriétaire et la personne qui l'a.
+  const u = db.prepare('SELECT id, email, display_name AS displayName, avatar_color AS avatarColor FROM users WHERE id = ?').get(id);
   return u || null;
 };
 function emailToId(raw) {
@@ -21,6 +23,8 @@ function emailToId(raw) {
 const RECURRENCES = ['daily', 'weekly', 'monthly'];
 const view = (t, meId) => ({
   id: t.id, title: t.title, notes: t.notes, dueAt: t.due_at,
+  // Titre et notes chiffrés de bout en bout : l'appareil les ouvre avec la clé de CE compte.
+  chiffre: vuePour(t.chiffre, meId),
   completed: !!t.completed, priority: t.priority, createdAt: t.created_at,
   recurrence: t.recurrence && t.recurrence !== 'none' ? t.recurrence : null,
   parentId: t.parent_id || null,
@@ -60,15 +64,17 @@ router.get('/', (req, res) => {
 });
 
 router.post('/', (req, res) => {
-  const { title, notes = '', dueAt = null, priority = 0, assigneeEmail = null } = req.body;
-  if (!title || !title.trim()) return res.status(400).json({ error: 'Titre requis' });
+  let { title, notes = '', dueAt = null, priority = 0, assigneeEmail = null } = req.body;
+  const chiffre = req.body.chiffre ? validerEnveloppe(req.body.chiffre, { requis: [req.user.id] }) : null;
+  if (chiffre) { title = ''; notes = ''; }
+  if (!chiffre && (!title || !title.trim())) return res.status(400).json({ error: 'Titre requis' });
   const assigneeId = assigneeEmail ? emailToId(assigneeEmail) : null;
   // Sous-tâche : le parent doit appartenir à l'utilisateur (ou lui être assigné)
   let parentId = req.body.parentId ? parseInt(req.body.parentId, 10) : null;
   if (parentId && !db.prepare('SELECT 1 FROM tasks WHERE id = ? AND (owner_id = ? OR assignee_id = ?)').get(parentId, req.user.id, req.user.id)) parentId = null;
   const recurrence = !parentId && RECURRENCES.includes(req.body.recurrence) ? req.body.recurrence : null;
-  const info = db.prepare('INSERT INTO tasks (owner_id, title, notes, due_at, priority, assignee_id, recurrence, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(req.user.id, title.trim(), notes, dueAt, priority ? 1 : 0, assigneeId, recurrence, parentId);
+  const info = db.prepare('INSERT INTO tasks (owner_id, title, notes, due_at, priority, assignee_id, recurrence, parent_id, chiffre) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(req.user.id, title.trim(), notes, dueAt, priority ? 1 : 0, assigneeId, recurrence, parentId, chiffre);
   res.status(201).json({ task: view(db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid), req.user.id) });
 });
 
@@ -76,7 +82,17 @@ router.patch('/:id', (req, res) => {
   const t = db.prepare('SELECT * FROM tasks WHERE id = ? AND (owner_id = ? OR assignee_id = ?)').get(req.params.id, req.user.id, req.user.id);
   if (!t) return res.status(404).json({ error: 'Tâche introuvable' });
   const sets = [], params = [];
-  const map = { title: 'title', notes: 'notes', dueAt: 'due_at' };
+  // Une tâche chiffrée ne redevient jamais lisible par le serveur ; changer qui la reçoit
+  // demande de la rechiffrer pour la nouvelle personne.
+  const chiffre = req.body.chiffre ? validerEnveloppe(req.body.chiffre, { requis: [t.owner_id] }) : null;
+  if (!chiffre && t.chiffre && ('title' in req.body || 'notes' in req.body)) {
+    return res.status(400).json({ error: 'Cette tâche est chiffrée : son contenu se modifie depuis une application à jour.', code: 'chiffre_requis' });
+  }
+  if (!chiffre && t.chiffre && 'assigneeEmail' in req.body) {
+    return res.status(409).json({ error: "Confier une tâche chiffrée demande de la rechiffrer pour la personne.", code: 'rechiffrement_requis' });
+  }
+  if (chiffre) { sets.push("chiffre = ?, title = '', notes = ''"); params.push(chiffre); }
+  const map = chiffre ? { dueAt: 'due_at' } : { title: 'title', notes: 'notes', dueAt: 'due_at' };
   for (const [k, col] of Object.entries(map)) if (k in req.body) { sets.push(`${col} = ?`); params.push(req.body[k]); }
   if ('completed' in req.body) { sets.push('completed = ?'); params.push(req.body.completed ? 1 : 0); }
   if ('priority' in req.body) { sets.push('priority = ?'); params.push(req.body.priority ? 1 : 0); }
@@ -90,8 +106,9 @@ router.patch('/:id', (req, res) => {
   // Tâche récurrente cochée → on engendre la suivante (échéance avancée)
   let spawned = null;
   if (req.body.completed === true && !t.completed && effRec && effRec !== 'none') {
-    const info = db.prepare('INSERT INTO tasks (owner_id, title, notes, due_at, priority, assignee_id, recurrence) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(t.owner_id, t.title, t.notes, advanceDue(t.due_at, effRec), t.priority, t.assignee_id, effRec);
+    const apres = db.prepare('SELECT title, notes, chiffre FROM tasks WHERE id = ?').get(t.id); // même contenu, même chiffré
+    const info = db.prepare('INSERT INTO tasks (owner_id, title, notes, due_at, priority, assignee_id, recurrence, chiffre) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(t.owner_id, apres.title, apres.notes, advanceDue(t.due_at, effRec), t.priority, t.assignee_id, effRec, apres.chiffre);
     spawned = view(db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid), req.user.id);
   }
   res.json({ task: view(db.prepare('SELECT * FROM tasks WHERE id = ?').get(t.id), req.user.id), spawned });

@@ -16,6 +16,7 @@
 // Rien de déchiffré ne repart vers le serveur (loi E2EE-COMPUTE).
 import { api, getToken } from './api.js';
 import { encryptMessage, decryptMessage, normalizeEmail } from './crypto.js';
+import { tr } from './i18n.js';
 
 export const FORMAT = 'crymios-local/1';
 const te = new TextEncoder();
@@ -37,7 +38,7 @@ const idDuNom = (nom) => { const m = /^m-(\d+)\.cryl$/.exec(nom); return m ? Num
 export async function sceller(element, adresse, publicKey) {
   const enc = await encryptMessage({ format: FORMAT, element }, { [adresse]: publicKey });
   const cle = enc.keys[adresse];
-  if (!cle) throw new Error('Clé publique du compte introuvable.');
+  if (!cle) throw new Error(tr("Clé publique du compte introuvable."));
   // Pas d'adresse dans l'en-tête : le fichier seul ne dit pas à qui il appartient.
   return te.encode(JSON.stringify({ format: FORMAT, iv: enc.iv, cle, chiffre: enc.ciphertext }));
 }
@@ -45,9 +46,9 @@ export async function sceller(element, adresse, publicKey) {
 /** Ouvre un fichier (octets) avec la clé privée du compte. */
 export async function ouvrir(octets, privateKey) {
   const f = JSON.parse(td.decode(octets));
-  if (f.format !== FORMAT) throw new Error('Format de copie locale inconnu.');
+  if (f.format !== FORMAT) throw new Error(tr("Format de copie locale inconnu."));
   const contenu = await decryptMessage(f.chiffre, f.iv, f.cle, privateKey);
-  if (contenu.format !== FORMAT || !contenu.element || !Number.isSafeInteger(contenu.element.itemId)) throw new Error('Copie locale illisible.');
+  if (contenu.format !== FORMAT || !contenu.element || !Number.isSafeInteger(contenu.element.itemId)) throw new Error(tr("Copie locale illisible."));
   return contenu.element;
 }
 
@@ -55,26 +56,26 @@ export async function ouvrir(octets, privateKey) {
 // Relire et rouvrir chaque fichier à chaque affichage de liste coûterait une opération RSA
 // par message : on garde ce qui a été ouvert, et toute écriture tient le cache à jour.
 const caches = new Map(); // compte → Map(itemId → élément)
-const signaler = () => globalThis.window?.dispatchEvent?.(new CustomEvent('crymios:courrier-local'));
+export const signaler = () => globalThis.window?.dispatchEvent?.(new CustomEvent('crymios:courrier-local'));
 export const pontLocal = () => globalThis.window?.cometDesktop?.courrierLocal;
 
 /** Écrit un élément, le relit, le rouvre. Lève si la copie n'est pas EXACTEMENT celle envoyée. */
-async function ecrireVerifie({ pont, compte, element, adresse, publicKey, privateKey }) {
+export async function ecrireVerifie({ pont, compte, element, adresse, publicKey, privateKey }) {
   const octets = await sceller(element, adresse, publicKey);
   const attendu = await empreinte(octets);
   const nom = nomFichier(element.itemId);
   const ecrit = await pont.ecrire(compte, nom, octets);
-  if (ecrit.sha256 !== attendu) throw new Error('la copie relue sur le disque ne correspond pas');
+  if (ecrit.sha256 !== attendu) throw new Error(tr("la copie relue sur le disque ne correspond pas"));
   // Relire ET ouvrir : un fichier intègre mais illisible avec cette clé privée ne vaut rien.
   const relu = await ouvrir(await pont.lire(compte, nom), privateKey);
-  if (relu.itemId !== element.itemId) throw new Error('la copie relue n’est pas celle qui a été écrite');
+  if (relu.itemId !== element.itemId) throw new Error(tr("la copie relue n’est pas celle qui a été écrite"));
   caches.get(compte)?.set(relu.itemId, relu);
   return relu;
 }
 
 async function telechargerPiece(itemId, index) {
   const r = await fetch(`/api/mail/${itemId}/attachment/${index}`, { headers: { Authorization: `Bearer ${getToken()}` } });
-  if (!r.ok) throw new Error(`pièce jointe ${index} : ${r.status}`);
+  if (!r.ok) throw new Error(tr("pièce jointe {index} : {status}", { index, status: r.status }));
   return r.arrayBuffer();
 }
 
@@ -104,8 +105,8 @@ export async function relever({
   email, publicKey, privateKey, pont = pontLocal(), reseau = api, telecharger = telechargerPiece,
   maintenant = Date.now(), limite = 20,
 }) {
-  if (!pont) throw new Error('Garder le courrier sur cet appareil demande l’application de bureau.');
-  if (!privateKey || !publicKey) throw new Error('Déverrouillez d’abord votre courrier.');
+  if (!pont) throw new Error(tr("Garder le courrier sur cet appareil demande l’application de bureau."));
+  if (!privateKey || !publicKey) throw new Error(tr("Déverrouillez d’abord votre courrier."));
   const compte = await dossierCompte(email);
   const adresse = normalizeEmail(email);
   const { cle, nom } = await pont.identite();
@@ -133,7 +134,7 @@ export async function relever({
         await ecrireVerifie({ pont, compte, element, adresse, publicKey, privateKey });
         accuses.push(it.itemId);
       } catch (e) {
-        bilan.erreur = `Copie sur ce PC interrompue : ${e.message || e}. Le serveur garde ce message.`;
+        bilan.erreur = tr("Copie sur ce PC interrompue : {v1}. Le serveur garde ce message.", { v1: e.message || e });
         arret = true;
         break;
       }
@@ -145,7 +146,7 @@ export async function relever({
       } catch (e) {
         // Rien de perdu : les copies sont sur le disque, le serveur garde les siennes et
         // les redonnera au prochain passage (réécrire le même fichier est sans effet).
-        bilan.erreur = `Accusé de réception non envoyé : ${e.message || e}.`;
+        bilan.erreur = tr("Accusé de réception non envoyé : {v1}.", { v1: e.message || e });
         arret = true;
       }
     }

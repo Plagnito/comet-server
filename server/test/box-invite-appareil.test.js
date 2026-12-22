@@ -72,7 +72,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${serveur.address().port}`;
   dossierBox = mkdtempSync(join(tmpdir(), 'comet-box4a-'));
 
-  jeton = (await request(app).post('/api/box').set(auth(leaToken)).send({ nom: 'Box de Léa' })).body.jeton;
+  jeton = (await request(app).post('/api/box').set(auth(leaToken)).send({ currentPassword: 'comet1234',  nom: 'Box de Léa' })).body.jeton;
   box = spawn(process.execPath, [join(ICI, '..', 'box', 'index.js')], {
     env: { ...process.env, COMET_CENTRAL: base, COMET_BOX_JETON: jeton, COMET_BOX_DATA: dossierBox,
       COMET_BOX_RELEVE_MS: '500', COMET_BOX_PORT_LOCAL: '0' },

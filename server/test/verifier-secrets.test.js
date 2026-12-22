@@ -2,7 +2,7 @@
 // en toutes lettres, ils feraient signaler ce fichier par le script lui-même.
 import { describe, it, expect, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chercherSecrets, verifierDepot } from '../../scripts/verifier-secrets.mjs';
@@ -68,5 +68,18 @@ describe('verifierDepot', () => {
     writeFileSync(join(d, 'lisez-moi.md'), 'Rien à signaler.\n');
     execFileSync('git', ['add', '.'], { cwd: d });
     expect(verifierDepot(d)).toEqual([]);
+  });
+
+  // L'édition publique n'a pas ces fixtures : elle n'a donc rien à exempter.
+  it.skipIf(!existsSync(join(import.meta.dirname, 'fixtures', 'smtp-tls', 'a.key')))('exempte le contenu exact d’une fixture TLS et contrôle tout remplacement', () => {
+    const d = depot();
+    const chemin = 'server/test/fixtures/smtp-tls/a.key';
+    const fixture = readFileSync(join(import.meta.dirname, 'fixtures', 'smtp-tls', 'a.key'), 'utf8');
+    mkdirSync(join(d, 'server', 'test', 'fixtures', 'smtp-tls'), { recursive: true });
+    writeFileSync(join(d, chemin), fixture);
+    execFileSync('git', ['add', chemin], { cwd: d });
+    expect(verifierDepot(d)).toEqual([]);
+    writeFileSync(join(d, chemin), fixture + '\n');
+    expect(verifierDepot(d)).toMatchObject([{ fichier: chemin, nom: 'clé privée PEM' }]);
   });
 });

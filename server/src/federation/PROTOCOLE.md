@@ -52,6 +52,17 @@ Le lecteur exige `domaine` = le domaine demandé et `api` sur la même origine q
 | --- | --- |
 | `POST /api/federation/v1/cles` | `{ adresses: [...] }` → clés des comptes, chacune attestée |
 | `POST /api/federation/v1/livraison` | dépôt d'un message chiffré |
+| `POST /api/federation/v1/fichiers/partage` | avis : un élément est partagé avec un compte d'ici (vue chiffrée) |
+| `POST /api/federation/v1/fichiers/retrait` | avis : ce partage est retiré |
+| `POST /api/federation/v1/fichiers/elements` | `{ pour, ids }` → vue de chaque élément partagé avec `pour`, `null` s'il ne l'est plus |
+| `POST /api/federation/v1/fichiers/dossier` | `{ pour, dossier }` → contenu d'un dossier partagé |
+| `POST /api/federation/v1/fichiers/contenu` | `{ pour, element, version?, debut? }` → contenu chiffré, **en flux** (200 ou 206) |
+| `POST /api/federation/v1/fichiers/quitter` | `{ pour, element }` : le membre ne veut plus de ce partage |
+
+Les points d'entrée `fichiers/*` (lecture seule) sont décrits dans
+[`docs/stockage-et-fichiers.md`](../../../docs/stockage-et-fichiers.md), L8. `pour` est toujours une
+adresse du serveur qui signe : un serveur ne demande qu'au nom de ses comptes. La réponse de
+`fichiers/contenu` n'a pas de plafond de taille ; le délai de 8 s s'y applique à chaque silence.
 
 En-têtes : `Comet-Emetteur`, `Comet-Date` (ISO 8601), `Comet-Nonce` (128 bits, base64url),
 `Content-Digest: sha-256=:<base64>:` (corps brut), `Comet-Signature` (Ed25519, base64) sur :

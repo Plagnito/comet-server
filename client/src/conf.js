@@ -3,6 +3,7 @@
 // Modèle anti-collision : le nouvel arrivant initie les offres vers les pairs déjà présents.
 // Serveurs STUN/TURN : ceux de l'instance (ice.js), jamais un service tiers écrit en dur.
 import { chargerIce } from './ice.js';
+import { tr } from './i18n.js';
 
 export const VIDEO_CONSTRAINTS = {
   '1080p': { width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 }, frameRate: { max: 30 } },
@@ -21,7 +22,7 @@ const mediaConstraints = (cfg) => ({
 export class Conference {
   constructor(token, name, onEvent) {
     this.token = token;
-    this.name = name || 'Invité';
+    this.name = name || tr("Invité");
     this.onEvent = onEvent;
     this.pcs = new Map();   // peerId -> RTCPeerConnection
     this.names = new Map(); // peerId -> displayName

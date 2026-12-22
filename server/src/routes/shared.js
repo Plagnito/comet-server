@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import { db } from '../db.js';
+import { db, contenu, colonnesContenu } from '../db.js';
 import { authRequired } from '../auth.js';
 import { adresseReservee, adresseEnregistree, adresseNouvelle } from '../services/address-reservation.js';
 import { notifyUser } from '../ws.js';
@@ -154,7 +154,7 @@ router.get('/:id/messages', (req, res) => {
   const rows = db.prepare(
     `SELECT mi.id AS itemId, mi.is_read AS isRead, mi.is_starred AS isStarred, mi.assigned_to AS assignedTo,
             msg.id AS messageId, msg.thread_id AS threadId, msg.sender_id AS senderId, msg.sent_at AS sentAt,
-            msg.is_encrypted AS isEncrypted, msg.subject, msg.body, msg.ciphertext, msg.iv, mk.enc_key AS encKey
+            msg.is_encrypted AS isEncrypted, msg.subject, ${contenu('msg', 'body')} AS body, ${contenu('msg', 'ciphertext')} AS ciphertext, msg.iv, mk.enc_key AS encKey
      FROM mail_items mi
      JOIN messages msg ON msg.id = mi.message_id
      LEFT JOIN message_keys mk ON mk.message_id = msg.id AND mk.user_id = ?
@@ -192,11 +192,11 @@ router.get('/:id/messages/:itemId', (req, res) => {
   const item = db.prepare('SELECT * FROM mail_items WHERE id = ? AND user_id = ?').get(req.params.itemId, boxId);
   if (!item) return res.status(404).json({ error: 'Message introuvable' });
   if (!item.is_read) db.prepare('UPDATE mail_items SET is_read = 1 WHERE id = ?').run(item.id); // lu partagé
-  const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(item.message_id);
+  const msg = db.prepare(`SELECT *, ${colonnesContenu('messages', { strict: true })} FROM messages WHERE id = ?`).get(item.message_id);
   const peers = recipientsView(msg.id);
   const thread = db.prepare(
     `SELECT DISTINCT msg.id, msg.sent_at AS sentAt, msg.sender_id AS senderId,
-            msg.is_encrypted AS isEncrypted, msg.subject, msg.body, msg.ciphertext, msg.iv
+            msg.is_encrypted AS isEncrypted, msg.subject, ${contenu('msg', 'body', { strict: true })} AS body, ${contenu('msg', 'ciphertext', { strict: true })} AS ciphertext, msg.iv
      FROM messages msg JOIN mail_items mi ON mi.message_id = msg.id AND mi.user_id = ?
      WHERE msg.thread_id = ? ORDER BY msg.sent_at ASC, msg.id ASC`
   ).all(boxId, msg.thread_id).map((t) => ({

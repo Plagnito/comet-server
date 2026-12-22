@@ -3,6 +3,7 @@ import { db, SYSTEM_EMAIL } from '../db.js';
 import { hashPassword, verifyPassword, signToken, signTmpToken, verifyTmpToken, publicUser, authRequired } from '../auth.js';
 import { assertStrongPassword } from '../util/password.js';
 import { validateBody, registerSchema, loginSchema } from '../util/validate.js';
+import { langueBienvenue, messageBienvenue } from '../services/bienvenue.js';
 import { deliverMessage } from '../services/mail.js';
 import { generateSecret, verifyTotp, otpauthUri, generateRecoveryCodes } from '../services/totp.js';
 import { INSCRIPTION_OUVERTE, BOOTSTRAP_TOKEN } from '../config.js';
@@ -13,9 +14,11 @@ import {
   passkeysIci, nombrePasskeys, listerPasskeys, optionsAjout, examinerAjout, enregistrerPasskey,
   optionsAssertion, examinerAssertion, consommerAssertion, supprimerPasskey, preuvePasskey,
 } from '../services/passkeys.js';
+import { suspendreBox } from '../services/box.js';
 import { adresseReservee, adresseEnregistree, adresseNouvelle } from '../services/address-reservation.js';
 import { assertProofAllowed, failedProof, clearProofFailures } from '../services/auth-attempts.js';
-import { validerKdf, validerAuthKey, verifierEnveloppe, lireKdf, kdfAvantConnexion } from '../util/kdf.js';
+import { validerKdf, validerAuthKey, verifierEnveloppe, garderGrainePQ, lireKdf, kdfAvantConnexion } from '../util/kdf.js';
+import { marquerCompteNeuf, horsServeurActif } from '../services/hors-serveur.js';
 
 const router = Router();
 // Migration : conserver les administrateurs déjà présents sans rouvrir le setup.
@@ -73,7 +76,8 @@ router.post('/prelogin', (req, res) => {
 // Ce que la page de connexion doit proposer, AVANT toute session.
 router.get('/options', (req, res) => {
   const bootstrapRequired = !bootstrapComplete();
-  res.json({ inscription: INSCRIPTION_OUVERTE || bootstrapRequired, bootstrapRequired });
+  // L7 : la page d'inscription le dit avant qu'on crée le compte.
+  res.json({ inscription: INSCRIPTION_OUVERTE || bootstrapRequired, bootstrapRequired, courrierHorsServeur: horsServeurActif() });
 });
 
 const inscriptionFermee = (req, res, next) => (INSCRIPTION_OUVERTE || !bootstrapComplete() ? next()
@@ -121,6 +125,8 @@ router.post('/register', inscriptionFermee, validateBody(registerSchema), (req, 
     if (error.errcode === 2067 || error.code?.startsWith('ERR_SQLITE_CONSTRAINT')) return res.status(409).json({ error: 'Cette adresse est déjà utilisée' });
     throw error;
   }
+  // L7 : sur un serveur qui l'impose, ce compte gardera son courrier hors du serveur.
+  marquerCompteNeuf(Number(info.lastInsertRowid));
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
 
   // Mail de bienvenue (non chiffré : message système informatif)
@@ -130,18 +136,11 @@ router.post('/register', inscriptionFermee, validateBody(registerSchema), (req, 
       deliverMessage({
         senderId: system.id,
         to: [user.id],
-        subject: 'Bienvenue sur Crymios',
-        body:
-          `Bonjour ${displayName},
-
-` +
-          `Bienvenue sur Crymios. Votre adresse ${email} est utilisable uniquement au sein de l'application.
-
-` +
-          `Vos messages entre membres sont chiffrés de bout en bout : le serveur ne peut pas les lire.
-
-` +
-          `L'équipe Crymios`,
+        ...messageBienvenue({
+          langue: langueBienvenue(req.body.langue, req.get('accept-language')),
+          displayName,
+          email,
+        }),
         copyToSender: false,
       });
     }
@@ -275,6 +274,7 @@ router.post('/kdf-upgrade', authRequired, (req, res) => {
         throw new AppError('Clé privée re-scellée requise.', { code: 'keys_required' });
       }
       verifierEnveloppe(encPrivateKey, kdf);
+      garderGrainePQ(user, encPrivateKey);
     }
     db.prepare('UPDATE users SET password_hash = ?, kdf = ?, enc_private_key = COALESCE(?, enc_private_key) WHERE id = ?')
       .run(hashPassword(authKey), kdf, user.public_key ? encPrivateKey : null, user.id);
@@ -300,12 +300,15 @@ router.post('/set-password', authRequired, preuvePasskey, (req, res) => {
   const result = securityChange(req, (user) => {
     db.prepare('UPDATE users SET password_hash = ?, password_set = 1, enc_private_key = ?, kdf = ? WHERE id = ?')
       .run(hashPassword(nouveau.secret), req.body.encPrivateKey || user.enc_private_key, nouveau.kdf, user.id);
+    // Comme les sessions : une box reliée avant ne lit plus rien tant qu'on ne l'a pas reprise.
+    suspendreBox(user.id);
     return { ok: true };
   }, { validate(user) {
     if (user.public_key && (typeof req.body.encPrivateKey !== 'string' || !req.body.encPrivateKey || req.body.encPrivateKey.length > 64000)) {
       throw new AppError('Clé privée re-scellée avec le nouveau mot de passe requise.', { code: 'keys_required' });
     }
     if (user.public_key) verifierEnveloppe(req.body.encPrivateKey, nouveau.kdf);
+    garderGrainePQ(user, req.body.encPrivateKey);
   } });
   res.json({ ...result.data, ...authPayload(result.user, req, res) });
 });
@@ -348,6 +351,7 @@ router.post('/reset-password', authRequired, preuvePasskey, (req, res) => {
     // Nouvelle identité de chiffrement + nouveau mot de passe (déjà scellé côté client).
     db.prepare('UPDATE users SET password_hash = ?, password_set = 1, public_key = ?, enc_private_key = ?, kdf = ? WHERE id = ?')
       .run(hashPassword(String(nouveau.secret)), publicKey, encPrivateKey, nouveau.kdf, uid);
+    suspendreBox(uid);
     return { ok: true, purged };
   }, { proof: 'recovery-reset' });
   // Journalisation (jamais silencieux) : une réinitialisation détruit du courrier.
@@ -382,8 +386,8 @@ router.post('/2fa/disable', authRequired, preuvePasskey, (req, res) => {
     db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, pending_totp_secret = NULL, pending_totp_until = NULL, recovery_codes = NULL WHERE id = ?').run(user.id);
     return { ok: true };
   }, { validate(user) {
-    // Sans code, une passkey resterait le seul second facteur : l'app Android, qui ne sait
-    // pas encore s'en servir, ne pourrait plus ouvrir le compte.
+    // Sans code, une passkey resterait le seul second facteur : une app Android d'avant les
+    // passkeys, ou un téléphone qui n'en gère pas, ne pourrait plus ouvrir le compte.
     if (nombrePasskeys(user.id)) {
       throw new AppError('Supprimez d’abord vos passkeys : elles s’ajoutent au code, elles ne le remplacent pas encore.', { status: 409, code: 'passkeys_actives' });
     }

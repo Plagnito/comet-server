@@ -16,7 +16,7 @@ router.get('/', (req, res) => {
 // Réservations d'une salle sur une plage (pour afficher les disponibilités)
 router.get('/:id/bookings', (req, res) => {
   const { from, to } = req.query;
-  let sql = 'SELECT id, owner_id AS ownerId, title, starts_at AS startsAt, ends_at AS endsAt FROM events WHERE room_id = ?';
+  let sql = 'SELECT id, owner_id AS ownerId, CASE WHEN chiffre IS NOT NULL THEN \'Événement chiffré\' ELSE title END AS title, starts_at AS startsAt, ends_at AS endsAt FROM events WHERE room_id = ?';
   const params = [req.params.id];
   if (from) { sql += ' AND ends_at >= ?'; params.push(from); }
   if (to) { sql += ' AND starts_at <= ?'; params.push(to); }

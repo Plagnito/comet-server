@@ -4,6 +4,7 @@ import {
   normaliserExpediteur, phraseImagesBloquees, ressourcesDistantes, sansExpediteur,
 } from '../mailhtml.js';
 import Icon from './Icon.jsx';
+import { tr } from '../i18n.js';
 
 // « Charger les images automatiquement » — désactivé par défaut, et ce défaut est le
 // cœur du dispositif : un courrier commercial porte souvent une image invisible d'un
@@ -127,14 +128,14 @@ export default function MailHtmlView({ html, cle, expediteur }) {
         <div className="remote-banner">
           <Icon name="shield" size={15} />
           <span className="txt">{phraseImagesBloquees(hotes)}</span>
-          <button className="btn subtle" onClick={() => setAutorise(true)}>Afficher les images</button>
+          <button className="btn subtle" onClick={() => setAutorise(true)}>{tr("Afficher les images")}</button>
           {adresse && (
             <button
               className="btn subtle"
-              title={`Les images de ${adresse} s'afficheront sans vous redemander, sur cet appareil. Réversible dans Paramètres → Confidentialité.`}
+              title={tr("Les images de {adresse} s'afficheront sans vous redemander, sur cet appareil. Réversible dans Paramètres → Confidentialité.", { adresse })}
               onClick={() => { faireConfiance(adresse); setAutorise(true); }}
             >
-              Toujours afficher les images de cet expéditeur
+              {tr("Toujours afficher les images de cet expéditeur")}
             </button>
           )}
         </div>
@@ -142,7 +143,7 @@ export default function MailHtmlView({ html, cle, expediteur }) {
       <iframe
         ref={cadre}
         className="mail-html"
-        title="Contenu du message"
+        title={tr("Contenu du message")}
         sandbox={BAC_A_SABLE}
         referrerPolicy="no-referrer"
         srcDoc={doc}

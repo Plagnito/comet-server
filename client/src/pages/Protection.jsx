@@ -13,6 +13,7 @@ import { useFond } from '../fonds.js';
 import Icon from '../components/Icon.jsx';
 import { copierCodesSecours, telechargerCodesSecours } from '../codes-secours.js';
 import EcranConnexion, { useEtapes, Actions, Continuer, Signe } from '../components/EcranConnexion.jsx';
+import { tr } from '../i18n.js';
 
 export default function Protection() {
   useFond();
@@ -37,7 +38,7 @@ export default function Protection() {
       aller('totp');
     } catch (err) {
       setBusy(false);
-      setErreur(err?.message || 'La double authentification n’a pas pu démarrer. Réessayez, ou activez-la plus tard depuis les Paramètres.');
+      setErreur(err?.message || tr("La double authentification n’a pas pu démarrer. Réessayez, ou activez-la plus tard depuis les Paramètres."));
     }
   }
 
@@ -64,8 +65,8 @@ export default function Protection() {
     } catch (err) {
       setBusy(false); setCode('');
       setErreur(err?.status === 403
-        ? 'Ce code ne correspond pas. Vérifiez que l’heure de votre téléphone est juste, puis entrez le code affiché maintenant.'
-        : (err?.message || 'Activation impossible. Réessayez.'));
+        ? tr("Ce code ne correspond pas. Vérifiez que l’heure de votre téléphone est juste, puis entrez le code affiché maintenant.")
+        : (err?.message || tr("Activation impossible. Réessayez.")));
     }
   }
 
@@ -77,32 +78,32 @@ export default function Protection() {
   if (etape.nom === 'totp' && setup) {
     contenu = (
       <form onSubmit={activer} noValidate>
-        <h1>Activez la double authentification</h1>
-        <p className="cx-sous">Scannez ce code avec votre application d’authentification (Google Authenticator, Aegis, 2FAS…), puis entrez le code qu’elle affiche.</p>
+        <h1>{tr("Activez la double authentification")}</h1>
+        <p className="cx-sous">{tr("Scannez ce code avec votre application d’authentification (Google Authenticator, Aegis, 2FAS…), puis entrez le code qu’elle affiche.")}</p>
         <div className="cx-qr-ligne">
-          <div className="cx-qr" ref={qrRef} role="img" aria-label="Code QR de la double authentification" />
-          <div className="cx-secret">Pas d’appareil photo ? Saisissez cette clé :<br /><code>{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></div>
+          <div className="cx-qr" ref={qrRef} role="img" aria-label={tr("Code QR de la double authentification")} />
+          <div className="cx-secret">{tr("Pas d’appareil photo ? Saisissez cette clé :{el1}<1>{v2}</1>", { el1: <br />, v2: setup.secret.replace(/(.{4})/g, '$1 ').trim() }, [<code />])}</div>
         </div>
         <div className="cx-champ">
-          <label htmlFor="cx-code2">Code à 6 chiffres</label>
+          <label htmlFor="cx-code2">{tr("Code à 6 chiffres")}</label>
           <input id="cx-code2" className="cx-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="000000"
             value={code} onChange={(e) => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); setErreur(''); }} autoFocus disabled={busy} />
           {erreur && <div className="cx-aide cx-erreur" role="alert">{erreur}</div>}
         </div>
-        <Actions occupe={busy} attente="Activation…"><Continuer pret={/^\d{6}$/.test(code)}>Activer</Continuer></Actions>
-        <div className="cx-liens"><button type="button" className="cx-lien" onClick={() => { setErreur(''); aller('choix'); }}>← Retour</button></div>
+        <Actions occupe={busy} attente={tr("Activation…")}><Continuer pret={/^\d{6}$/.test(code)}>{tr("Activer")}</Continuer></Actions>
+        <div className="cx-liens"><button type="button" className="cx-lien" onClick={() => { setErreur(''); aller('choix'); }}>{tr("← Retour")}</button></div>
       </form>
     );
   } else if (etape.nom === 'secours') {
     contenu = (
       <>
-        <h1>Gardez vos codes de secours</h1>
-        <p className="cx-sous">Si vous perdez votre téléphone, chacun de ces codes remplace une fois le code à 6 chiffres. Notez-les dans un endroit sûr : ils ne seront plus affichés.</p>
+        <h1>{tr("Gardez vos codes de secours")}</h1>
+        <p className="cx-sous">{tr("Si vous perdez votre téléphone, chacun de ces codes remplace une fois le code à 6 chiffres. Notez-les dans un endroit sûr : ils ne seront plus affichés.")}</p>
         <div className="cx-codes">{codes.map((c) => <span key={c}>{c}</span>)}</div>
         <div className="cx-actions">
-          <button type="button" className="cx-btn" onClick={finirNouveauCompte}>J’ai noté mes codes <span className="cx-fleche" aria-hidden="true">→</span></button>
-          <button type="button" className="cx-btn cx-discret" onClick={copier}>{copie ? 'Copiés' : 'Copier'}</button>
-          <button type="button" className="cx-btn cx-discret" onClick={() => telechargerCodesSecours(codes, user?.email)}>Télécharger</button>
+          <button type="button" className="cx-btn" onClick={finirNouveauCompte}>{tr("J’ai noté mes codes <1>→</1>", null, [<span className="cx-fleche" aria-hidden="true" />])}</button>
+          <button type="button" className="cx-btn cx-discret" onClick={copier}>{copie ? tr("Copiés") : tr("Copier")}</button>
+          <button type="button" className="cx-btn cx-discret" onClick={() => telechargerCodesSecours(codes, user?.email)}>{tr("Télécharger")}</button>
         </div>
       </>
     );
@@ -110,20 +111,20 @@ export default function Protection() {
     contenu = (
       <>
         <Signe icone="shield" />
-        <h1>Protégez votre compte</h1>
-        <p className="cx-sous">Compte créé{prenom ? <>, <b>{prenom}</b></> : null}. Ajoutez une seconde protection : même avec votre mot de passe, personne ne pourra se connecter sans elle.</p>
+        <h1>{tr("Protégez votre compte")}</h1>
+        <p className="cx-sous">{tr("Compte créé")}{prenom ? <>, <b>{prenom}</b></> : null}{tr(". Ajoutez une seconde protection : même avec votre mot de passe, personne ne pourra se connecter sans elle.")}</p>
         <div className="cx-choix">
           <button type="button" className="cx-carte" onClick={commencerTotp} disabled={busy}>
             <span className="cx-carte-ico"><Icon name="lock" size={19} /></span>
             <span>
-              <span className="cx-carte-t">Application d’authentification <span className="cx-badge">Recommandé</span></span>
-              <span className="cx-carte-d">Un code à 6 chiffres qui change toutes les 30 secondes, sur votre téléphone. Des codes de secours vous sont donnés en cas de perte.</span>
+              <span className="cx-carte-t">{tr("Application d’authentification <1>Recommandé</1>", null, [<span className="cx-badge" />])}</span>
+              <span className="cx-carte-d">{tr("Un code à 6 chiffres qui change toutes les 30 secondes, sur votre téléphone. Des codes de secours vous sont donnés en cas de perte.")}</span>
             </span>
           </button>
         </div>
         {erreur && <div className="cx-aide cx-erreur" role="alert">{erreur}</div>}
-        {busy && <Actions occupe attente="Préparation…" />}
-        <div className="cx-liens"><button type="button" className="cx-lien" onClick={finirNouveauCompte}>Plus tard</button></div>
+        {busy && <Actions occupe attente={tr("Préparation…")} />}
+        <div className="cx-liens"><button type="button" className="cx-lien" onClick={finirNouveauCompte}>{tr("Plus tard")}</button></div>
       </>
     );
   }

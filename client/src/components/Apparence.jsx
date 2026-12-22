@@ -5,6 +5,8 @@ import {
   lireImagePerso, enregistrerImagePerso, effacerImagePerso, VOILE_MIN, VOILE_MAX,
 } from '../fonds.js';
 import Icon from './Icon.jsx';
+import ChoixLangue from './ChoixLangue.jsx';
+import { tr } from '../i18n.js';
 
 export default function Apparence() {
   const [choix, setChoix] = useState(choixFond);
@@ -57,44 +59,43 @@ export default function Apparence() {
 
   return (
     <div className="ss-section ss-apparence">
-      <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 15 }}><Icon name="sun" size={17} /> Arrière-plan</div>
+      <ChoixLangue />
+
+      <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 15, marginTop: 22 }}><Icon name="sun" size={17} /> {tr("Arrière-plan")}</div>
       <div className="setting-desc">
-        Par défaut, les fonds de Crymios alternent : un autre à chaque démarrage. Vous pouvez aussi en garder un,
-        mettre votre propre image ou revenir à un fond uni.
+        {tr("Par défaut, les fonds de Crymios alternent : un autre à chaque démarrage. Vous pouvez aussi en garder un, mettre votre propre image ou revenir à un fond uni.")}
       </div>
 
-      <div className="fonds-choix" role="group" aria-label="Arrière-plan">
+      <div className="fonds-choix" role="group" aria-label={tr("Arrière-plan")}>
         {tuile('alterner',
           <span style={{ display: 'grid', gridTemplateColumns: `repeat(${FONDS.length}, 1fr)`, height: '100%' }}>
             {FONDS.map((f) => <img key={f.id} src={f.vignette} alt="" />)}
           </span>,
-          'Alterner', 'Un fond différent à chaque démarrage')}
+          tr("Alterner"), tr("Un fond différent à chaque démarrage"))}
         {FONDS.map((f) => tuile(f.id, <img src={f.vignette} alt="" />, f.nom))}
-        {apercuPerso && tuile('perso', <img src={apercuPerso} alt="" />, 'Mon image')}
-        {tuile('aucun', <span className="fond-sans">Fond uni</span>, null, 'Sans image')}
+        {apercuPerso && tuile('perso', <img src={apercuPerso} alt="" />, tr("Mon image"))}
+        {tuile('aucun', <span className="fond-sans">{tr("Fond uni")}</span>, null, tr("Sans image"))}
       </div>
 
       <div className="conservation-actions" style={{ marginTop: 12 }}>
         <button className="btn ghost" disabled={busy} onClick={() => fichierRef.current?.click()}>
-          <Icon name="plus" size={15} /> {apercuPerso ? 'Changer mon image' : 'Mettre mon image'}
+          <Icon name="plus" size={15} /> {apercuPerso ? tr("Changer mon image") : tr("Mettre mon image")}
         </button>
-        {apercuPerso && <button className="btn ghost" disabled={busy} onClick={retirerPerso}>Retirer mon image</button>}
-        <input ref={fichierRef} type="file" accept="image/*" hidden onChange={importer} aria-label="Choisir une image de fond" />
+        {apercuPerso && <button className="btn ghost" disabled={busy} onClick={retirerPerso}>{tr("Retirer mon image")}</button>}
+        <input ref={fichierRef} type="file" accept="image/*" hidden onChange={importer} aria-label={tr("Choisir une image de fond")} />
       </div>
       <div className="setting-desc" style={{ margin: '6px 0 0' }}>
-        Votre image reste sur cet appareil : elle n’est pas envoyée au serveur, ni à vos autres appareils.
+        {tr("Votre image reste sur cet appareil : elle n’est pas envoyée au serveur, ni à vos autres appareils.")}
       </div>
       {msg && <div className="setting-desc" style={{ marginTop: 6, color: 'var(--danger)' }}>{msg}</div>}
 
       {choix !== 'aucun' && (
         <label style={{ display: 'block', marginTop: 16 }}>
-          <div className="setting-title" style={{ fontSize: 13.5 }}>Transparence des panneaux</div>
+          <div className="setting-title" style={{ fontSize: 13.5 }}>{tr("Transparence des panneaux")}</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, fontSize: 12.5, color: 'var(--muted)' }}>
-            <span>Plus de fond</span>
-            <input type="range" min={VOILE_MIN} max={VOILE_MAX} step="0.01" value={voile} style={{ flex: 1 }}
-              aria-label="Opacité des panneaux"
-              onChange={(e) => { const v = Number(e.target.value); setVoile(v); reglerVoile(v); appliquerVoile(); }} />
-            <span>Plus lisible</span>
+            {tr("<1>Plus de fond</1>{el1}<2>Plus lisible</2>", { el1: <input type="range" min={VOILE_MIN} max={VOILE_MAX} step="0.01" value={voile} style={{ flex: 1 }}
+              aria-label={tr("Opacité des panneaux")}
+              onChange={(e) => { const v = Number(e.target.value); setVoile(v); reglerVoile(v); appliquerVoile(); }} /> }, [<span />, <span />])}
           </div>
         </label>
       )}

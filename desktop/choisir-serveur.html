@@ -29,7 +29,18 @@
     .etat { min-height: 21px; margin-top: 12px; font-size: 13px; }
     .etat.erreur { color: var(--erreur); }
     .etat.ok { color: var(--ok); }
+    .etat.avertir { color: #fbbf24; }
     .aide { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--ligne); font-size: 12.5px; color: var(--doux); }
+    .propositions { margin: 0 0 16px; }
+    .propositions-tete { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--doux); margin-bottom: 6px; }
+    .propositions-tete button { background: none; border: 0; color: var(--doux); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
+    .serveurs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    .serveurs button { width: 100%; text-align: left; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--ligne); background: var(--fond); color: var(--texte); font: inherit; cursor: pointer; display: grid; gap: 1px; }
+    .serveurs button:hover, .serveurs button[aria-pressed="true"] { border-color: var(--accent); }
+    .serveurs .nom { font-weight: 600; }
+    .serveurs .origine { font: 12.5px ui-monospace, Consolas, monospace; color: var(--doux); word-break: break-all; }
+    .serveurs .genre { font-size: 12px; color: var(--doux); }
+    .recherche { font-size: 12.5px; color: var(--doux); margin-top: 6px; }
     .retour { display: none; margin-top: 10px; background: none; border: 0; color: var(--doux); text-decoration: underline; cursor: pointer; font: inherit; font-size: 13px; padding: 0; }
   </style>
 </head>
@@ -43,6 +54,11 @@
       <div class="marque"><span>&#10022;</span> Crymios</div>
       <h1>Choisir votre serveur</h1>
       <p>Crymios se connecte au serveur de votre choix : celui de votre organisation, d'un proche, ou le vôtre.</p>
+      <div class="propositions">
+        <div class="propositions-tete"><span>Serveurs proposés</span><button type="button" id="chercher">Chercher à nouveau</button></div>
+        <ul class="serveurs" id="serveurs"></ul>
+        <div class="recherche" id="recherche" role="status"></div>
+      </div>
       <label for="adresse">Adresse du serveur</label>
       <input id="adresse" placeholder="comet.mon-domaine.fr" autocomplete="url" spellcheck="false" autofocus />
       <div class="actions">
@@ -53,8 +69,10 @@
       <button type="button" class="retour" id="retour">Revenir au serveur actuel</button>
       <div class="aide">
         L'adresse est vérifiée avant d'être retenue : elle doit répondre comme un serveur Crymios,
-        en <b>https</b> (le http n'est accepté que sur le réseau local). Vous pourrez en changer
-        plus tard dans Paramètres.
+        en <b>https</b> (le http n'est accepté que sur le réseau local). Les serveurs « sur ce
+        réseau » sont ceux qui s'y annoncent : n'importe quel appareil du réseau peut le faire,
+        retenez seulement une adresse que vous reconnaissez. Vous pourrez en changer plus tard
+        dans Paramètres.
       </div>
     </form>
   </main>
@@ -68,18 +86,67 @@
     $('fermer').onclick = () => bureau?.windowControls?.close();
 
     let actuel = '';
+    let defaut = '';
+    let trouves = [];
+
+    // Un serveur du réseau local en http : le transport n'est pas chiffré, il faut le dire.
+    const peuSure = (o) => { try { const u = new URL(o); return u.protocol === 'http:' && !/^(localhost|127\.|\[::1\])/.test(u.hostname); } catch { return false; } };
+
+    function afficherServeurs() {
+      const ul = $('serveurs');
+      ul.textContent = '';
+      const liste = [];
+      if (defaut) liste.push({ nom: 'Serveur par défaut', origine: defaut, genre: 'Proposé par Crymios' });
+      for (const s of trouves) {
+        const origine = s.adresseAnnoncee || s.origine;
+        if (origine !== defaut) liste.push({ nom: s.nom, origine, genre: 'Sur ce réseau' });
+      }
+      for (const s of liste) {
+        const li = document.createElement('li');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String($('adresse').value === s.origine));
+        for (const [classe, texte] of [['nom', s.nom], ['origine', s.origine], ['genre', s.genre]]) {
+          const span = document.createElement('span');
+          span.className = classe; span.textContent = texte; b.append(span);
+        }
+        b.onclick = () => { $('adresse').value = s.origine; afficherServeurs(); tester(); };
+        li.append(b); ul.append(li);
+      }
+    }
+
+    async function chercher() {
+      $('chercher').disabled = true;
+      $('recherche').textContent = 'Recherche de serveurs sur ce réseau…';
+      const r = await bureau?.serveur?.chercher?.().catch(() => null);
+      trouves = r?.serveurs || [];
+      $('chercher').disabled = false;
+      $('recherche').textContent = trouves.length
+        ? (trouves.length === 1 ? 'Un serveur trouvé sur ce réseau.' : `${trouves.length} serveurs trouvés sur ce réseau.`)
+        : 'Aucun serveur trouvé sur ce réseau. Vous pouvez saisir une adresse.';
+      afficherServeurs();
+    }
+    $('chercher').onclick = chercher;
+
     bureau?.serveur?.get().then((s) => {
       actuel = s?.actuel || '';
+      defaut = s?.defaut || '';
       if (actuel) { $('adresse').value = actuel; $('retour').style.display = 'inline'; }
-    }).catch(() => {});
+      else if (defaut) $('adresse').value = defaut;
+      afficherServeurs();
+    }).catch(() => {}).finally(chercher);
     $('retour').onclick = () => { if (actuel) location.href = actuel; };
 
-    $('tester').onclick = async () => {
+    async function tester() {
       occupe(true); etat('Vérification…');
       const r = await bureau.serveur.tester($('adresse').value).catch(() => ({ ok: false, raison: 'Vérification impossible.' }));
       occupe(false);
-      etat(r.ok ? `Serveur Crymios trouvé : ${r.origine}` : r.raison, r.ok ? 'ok' : 'erreur');
-    };
+      if (!r.ok) return etat(r.raison, 'erreur');
+      etat(peuSure(r.origine)
+        ? `Serveur Crymios trouvé : ${r.origine}. Réseau local sans https : vos messages restent chiffrés de bout en bout, mais la connexion ne l'est pas : un appareil de ce réseau pourrait voir à qui vous écrivez, ou reprendre votre session. Crymios redémarrera pour l'ouvrir.`
+        : `Serveur Crymios trouvé : ${r.origine}`, peuSure(r.origine) ? 'avertir' : 'ok');
+    }
+    $('tester').onclick = tester;
 
     $('formulaire').onsubmit = async (e) => {
       e.preventDefault();
@@ -87,6 +154,7 @@
       const r = await bureau.serveur.utiliser($('adresse').value).catch(() => ({ ok: false, raison: 'Connexion impossible.' }));
       // En cas de succès, la fenêtre charge déjà le serveur : rien d'autre à faire ici.
       if (!r.ok) { occupe(false); etat(r.raison, 'erreur'); }
+      else if (r.redemarrage) etat('Crymios redémarre pour ouvrir ce serveur…', 'ok');
     };
   </script>
 </body>

@@ -17,6 +17,9 @@ import { ErreurFederation, verifierRequete, documentPublic, pair, oublierCaches 
 import { servirCles, recevoirLivraison, etatPour } from '../federation/service.js';
 import { recevoirAnnonce, recevoirPret, servirPage, terminerDepart } from '../federation/demenagement.js';
 import { tournerIdentite } from '../federation/identite.js';
+import {
+  servirElements, servirDossier, servirContenu, quitter, recevoirPartage, recevoirRetrait,
+} from '../federation/fichiers.js';
 import { empreinte } from '../federation/signature.js';
 import { domaineLocal } from '../federation/config.js';
 
@@ -71,6 +74,22 @@ entreServeurs.post('/arrivee/annonce', signe('/v1/arrivee/annonce', (emetteur, o
 entreServeurs.post('/arrivee/pret', signe('/v1/arrivee/pret', (emetteur, o) => recevoirPret(emetteur, o)));
 entreServeurs.post('/demenagement/page', signe('/v1/demenagement/page', (emetteur, o) => servirPage(emetteur, o)));
 entreServeurs.post('/demenagement/termine', signe('/v1/demenagement/termine', (emetteur, o) => terminerDepart(emetteur, o)));
+// Fichiers partagés avec un membre d'un autre serveur (docs/stockage-et-fichiers.md, L8).
+entreServeurs.post('/fichiers/partage', signe('/v1/fichiers/partage', (emetteur, o) => recevoirPartage(emetteur, o)));
+entreServeurs.post('/fichiers/retrait', signe('/v1/fichiers/retrait', (emetteur, o) => recevoirRetrait(emetteur, o)));
+entreServeurs.post('/fichiers/elements', signe('/v1/fichiers/elements', (emetteur, o) => servirElements(emetteur, o)));
+entreServeurs.post('/fichiers/dossier', signe('/v1/fichiers/dossier', (emetteur, o) => servirDossier(emetteur, o)));
+entreServeurs.post('/fichiers/quitter', signe('/v1/fichiers/quitter', (emetteur, o) => quitter(emetteur, o)));
+// Le contenu part en flux, pas en JSON : même contrôle de signature, réponse écrite à part.
+entreServeurs.post('/fichiers/contenu', async (req, res) => {
+  try {
+    const corps = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const emetteur = await verifierRequete({ methode: req.method, chemin: '/v1/fichiers/contenu', entetes: req.headers, corps });
+    let objet;
+    try { objet = JSON.parse(corps.toString('utf8')); } catch { throw new ErreurFederation('JSON invalide.', 'requete'); }
+    servirContenu(emetteur, objet, req, res);
+  } catch (e) { repondreErreur(res, e); }
+});
 entreServeurs.use((err, req, res, next) => repondreErreur(res, err)); // eslint-disable-line no-unused-vars
 
 // ── Pour l'interface ────────────────────────────────────────────────────────

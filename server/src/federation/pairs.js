@@ -159,7 +159,7 @@ export async function etablir(domaine, { forcer = false } = {}) {
 }
 
 // ── Appel signé vers un autre serveur ───────────────────────────────────────
-export async function appelSigne(domaine, chemin, objet, { reponseMax, delai } = {}) {
+export async function appelSigne(domaine, chemin, objet, { reponseMax, delai, flux = false } = {}) {
   const local = domaineLocal();
   const cible = await etablir(domaine);
   const corps = Buffer.from(JSON.stringify(objet));
@@ -172,6 +172,7 @@ export async function appelSigne(domaine, chemin, objet, { reponseMax, delai } =
     autoriserPrive: cible.autoriserPrive,
     ...(reponseMax ? { reponseMax } : {}),
     ...(delai ? { delai } : {}),
+    flux,
     corps,
     entetes: {
       'content-type': 'application/json',
@@ -183,6 +184,7 @@ export async function appelSigne(domaine, chemin, objet, { reponseMax, delai } =
       'comet-signature': signature,
     },
   });
+  if (flux) return rep;
   return { statut: rep.statut, json: lireJson(rep) };
 }
 

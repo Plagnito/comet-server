@@ -77,6 +77,22 @@ export function verifierEnveloppe(enveloppe, kdfActif) {
   }
 }
 
+/** L'enveloppe porte-t-elle la graine X-Wing du compte (docs/post-quantique.md) ? */
+export function enveloppePorteGrainePQ(enveloppe) {
+  try { const e = JSON.parse(enveloppe); return !!e?.pq && typeof e.pq.iv === 'string' && typeof e.pq.data === 'string'; } catch { return false; }
+}
+
+/**
+ * Un compte qui a publié une clé X-Wing ne doit pas recevoir une enveloppe qui l'a perdue
+ * (appareil ancien qui re-scelle seulement la clé RSA) : ce qui lui a été chiffré deviendrait
+ * illisible sur tous ses appareils. On refuse, et l'appareil ancien doit être mis à jour.
+ */
+export function garderGrainePQ(user, enveloppe) {
+  if (user?.pq_public_key && !enveloppePorteGrainePQ(enveloppe)) {
+    throw new AppError('Cet appareil ne connaît pas encore la clé post-quantique du compte : mettez l’application à jour avant de changer le mot de passe.', { status: 400, code: 'pq_manquant' });
+  }
+}
+
 export const lireKdf = (user) => {
   if (!user?.kdf) return null;
   try { return validerKdf(JSON.parse(user.kdf)); } catch { return null; }

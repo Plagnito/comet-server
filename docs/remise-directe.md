@@ -18,6 +18,10 @@ a gardé lui-même. C'est la contrepartie, et l'écran d'activation la dit avant
 
 ## Ce que fait l'utilisateur
 
+Un compte **créé depuis décembre 2026** se voit poser la question à la première ouverture de l'app de
+bureau : « Garder votre courrier sur ce PC ? » (voir `docs/stockage-et-fichiers.md`, L5). Un « non » est
+enregistré et n'est jamais reposé ; les comptes plus anciens ne sont pas sollicités.
+
 Dans l'application de bureau, **Paramètres → Confidentialité → Remise directe → Garder mon courrier sur
 ce PC** ; sur Android, **Paramètres → Confidentialité → Remise directe → Garder mon courrier ici**. L'app
 s'enregistre comme appareil, puis active l'option du compte (dans cet ordre : une option active sans
@@ -59,6 +63,17 @@ La relève tourne à l'ouverture, à chaque nouveau courrier (signal temps réel
   délai, il est gardé sans elle et la pièce s'affiche « indisponible » ;
 - le courrier reçu avant l'activation ;
 - **tout message qu'aucun appareil n'a encore copié**, même après le délai d'abandon (voir plus bas).
+
+## Imposée aux nouveaux comptes du serveur central (L7)
+
+Sur un serveur réglé avec `COMET_COURRIER_HORS_SERVEUR=1`, un compte créé à
+partir de là (`users.hors_serveur_depuis`) ne peut pas laisser son courrier sur le serveur : la
+question n'a plus de réponse « non », et la remise directe ne se coupe pas (403
+`hors_serveur_impose`). Le courrier reçu pendant les 14 jours laissés pour installer une app est
+suivi lui aussi dès qu'un appareil le garde. Le transit est borné à 30 jours ou 100 Mo
+(`COMET_TRANSIT_OCTETS`) ; au-delà, les nouveaux messages sont refusés avec le motif
+(`boite_non_relevee` ou `transit_plein`). Les comptes d'avant ne sont pas touchés. Détail et
+décisions : `docs/stockage-et-fichiers.md`, L7 ; code : `server/src/services/hors-serveur.js`.
 
 ## Les délais
 

@@ -17,7 +17,9 @@ router.get('/config', (req, res) => {
 
 router.post('/subscribe', (req, res) => {
   if (!isConfigured()) return res.status(503).json({ error: 'Notifications hors application non configurées sur ce serveur.' });
-  const r = subscribe(req.user.id, (req.body || {}).subscription || req.body);
+  // genre 'unifiedpush' : l'application Android, avec le distributeur choisi par l'utilisateur.
+  const genre = (req.body || {}).genre === 'unifiedpush' ? 'unifiedpush' : 'web';
+  const r = subscribe(req.user.id, (req.body || {}).subscription || req.body, { genre });
   if (!r.ok) return res.status(400).json(r);
   res.json({ ok: true, publicKey: publicKey() });
 });

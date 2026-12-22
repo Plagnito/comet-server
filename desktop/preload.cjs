@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('cometDesktop', {
     get: () => ipcRenderer.invoke('serveur:get'),
     tester: (adresse) => ipcRenderer.invoke('serveur:tester', String(adresse || '')),
     utiliser: (adresse) => ipcRenderer.invoke('serveur:utiliser', String(adresse || '')),
+    chercher: () => ipcRenderer.invoke('serveur:chercher'),
     changer: () => ipcRenderer.invoke('serveur:changer'),
   },
   // Box maison sur le réseau local : le pont ne transporte que des trames déjà chiffrées de
@@ -60,6 +61,15 @@ contextBridge.exposeInMainWorld('cometDesktop', {
     lister: (compte) => ipcRenderer.invoke('local:lister', { compte }),
     lire: (compte, nom) => ipcRenderer.invoke('local:lire', { compte, nom }),
     supprimer: (compte, nom) => ipcRenderer.invoke('local:supprimer', { compte, nom }),
+  },
+  // Relais de courrier personnel (desktop/relais-courrier.cjs) : le pont transporte des requêtes
+  // déjà signées et des réponses scellées, vers le relais de la personne seulement.
+  relais: {
+    demander: (requete) => ipcRenderer.invoke('relais:demander', requete),
+    lire: (compte) => ipcRenderer.invoke('relais:lire', { compte }),
+    regler: (compte, url) => ipcRenderer.invoke('relais:regler', { compte, url }),
+    // L'assistant qui l'installe (desktop/installer-relais.cjs). L'accès à Cloudflare n'arrive jamais ici.
+    assistant: (geste, p) => ipcRenderer.invoke(`assistant:${['possible', 'connecter', 'examiner', 'poser', 'diriger', 'finir'].includes(geste) ? geste : 'inconnu'}`, p),
   },
   update: {
     onDownloaded: (cb) => { const h = (_e, info) => cb(info || {}); ipcRenderer.on('update:downloaded', h); return () => ipcRenderer.removeListener('update:downloaded', h); },

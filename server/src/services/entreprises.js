@@ -6,7 +6,7 @@
 // d'Atlas. La synchronisation Atlas ne touche jamais un compte rattaché à l'une d'elles
 // (routes/atlas.js applyOrg, services/atlassso.js syncOrgProMail).
 //
-// Création SUR DEMANDE (décision de Plagnito) : n'importe quel compte la demande, un
+// Création SUR DEMANDE (décidé par Plagnito) : n'importe quel compte la demande, un
 // administrateur du serveur l'accepte ; le demandeur en devient le responsable. Le reste est
 // le même que pour une organisation Atlas : invitations, adresses pro, domaine .mail (lui
 // aussi sur demande, cf. orgmail-demandes.js).

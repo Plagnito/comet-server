@@ -191,7 +191,7 @@ async function chiffrerPour(clePubliqueB64, octets) {
 }
 
 /** Écrit une sauvegarde chiffrée sur le support ; garde les N plus récentes. */
-export async function sauvegarder({ db, volume, userId, clePublique }) {
+export async function sauvegarder({ db, volume, userId, clePublique, garder = SAUVEGARDES_GARDEES }) {
   const v = volumeConnu(volume);
   if (!v) throw new Error('Support introuvable : branchez-le puis réessayez.');
   if (!clePublique) throw new Error('La clé publique du propriétaire n\'est pas encore connue de la box.');
@@ -208,7 +208,7 @@ export async function sauvegarder({ db, volume, userId, clePublique }) {
     writeFileSync(join(dossier, `${nom}.part`), Buffer.concat([Buffer.from(`${entete}\n`), Buffer.from(chiffre)]));
     renameSync(join(dossier, `${nom}.part`), join(dossier, nom));
     const toutes = listerSauvegardes(v.chemin);
-    for (const vieille of toutes.slice(SAUVEGARDES_GARDEES)) rmSync(join(dossier, vieille.nom), { force: true });
+    for (const vieille of toutes.slice(Math.max(1, garder))) rmSync(join(dossier, vieille.nom), { force: true });
     return { nom, taille: statSync(join(dossier, nom)).size };
   } finally {
     rmSync(temp, { force: true });

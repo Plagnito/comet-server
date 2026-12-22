@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Export du courrier en .mbox (docs/confidentialite-persistante.md) : avant que le serveur
 // n'efface le courrier arrivé à échéance, l'appareil en garde une copie LISIBLE, hors de
 // Comet. Le format mbox (RFC 4155) s'ouvre dans Thunderbird, Apple Mail, Evolution…
@@ -59,7 +60,7 @@ export function entreeMbox(m) {
     `From: ${adresse(m.from)}`,
     ...(m.to?.length ? [`To: ${m.to.map(adresse).join(', ')}`] : []),
     ...(m.cc?.length ? [`Cc: ${m.cc.map(adresse).join(', ')}`] : []),
-    `Subject: ${enTete(m.subject || '(sans objet)')}`,
+    `Subject: ${enTete(m.subject || tr("(sans objet)"))}`,
     `Date: ${rfc5322(d)}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset=UTF-8',
@@ -69,7 +70,7 @@ export function entreeMbox(m) {
   ];
   let corps = String(m.body ?? '');
   const pj = (m.attachments || []).map((a) => a?.filename).filter(Boolean);
-  if (pj.length) corps += `\n\n— Pièces jointes non incluses dans cette archive : ${pj.join(', ')}`;
+  if (pj.length) corps += tr("\n\n— Pièces jointes non incluses dans cette archive : {v1}", { v1: pj.join(', ') });
   // « mboxrd » : toute ligne qui commence par « From  » (même précédée de >) prend un >
   // de plus, pour ne pas être lue comme le début d'un message.
   const texte = corps.replace(/\r\n?/g, '\n').split('\n').map((l) => (/^>*From /.test(l) ? `>${l}` : l));

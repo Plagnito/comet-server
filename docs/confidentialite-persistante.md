@@ -1,6 +1,6 @@
 # Confidentialité dans la durée — phase 2
 
-> Décision de Plagnito (20/11/2026) : **option C**, chaque compte choisit ; **B par défaut**
+> Décision du 20/11/2026 : **option C**, chaque compte choisit ; **B par défaut**
 > (effacement du courrier chiffré au bout de 12 mois). S'appuie sur la signature de
 > l'auteur (`docs/signature-auteur.md`).
 >

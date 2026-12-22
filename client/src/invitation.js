@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Box maison, étape 4 : le texte d'une INVITATION, tel qu'on le remet à un proche (QR code ou
 // message chiffré). La box du propriétaire le fabrique (`invitation:creer`, server/box/invites.js) ;
 // l'application de l'invité le lira pour ouvrir ses boîtes chez cette box.
@@ -27,16 +28,16 @@ function relaisValide(relais) {
 }
 
 export function encoderInvitation({ relais, code }) {
-  if (!relaisValide(relais) || !HEX64.test(String(code))) throw new Error('Invitation invalide.');
+  if (!relaisValide(relais) || !HEX64.test(String(code))) throw new Error(tr("Invitation invalide."));
   return PREFIXE + versB64url(JSON.stringify({ v: 1, relais, code }));
 }
 
 /** Rend `{ relais, code }`, ou lève une erreur lisible. Tolère les espaces autour (copier-coller). */
 export function decoderInvitation(texte) {
   const t = String(texte || '').trim();
-  if (!t.startsWith(PREFIXE)) throw new Error('Ce n’est pas une invitation Crymios.');
+  if (!t.startsWith(PREFIXE)) throw new Error(tr("Ce n’est pas une invitation Crymios."));
   let o;
-  try { o = JSON.parse(depuisB64url(t.slice(PREFIXE.length))); } catch { throw new Error('Invitation illisible.'); }
-  if (!o || o.v !== 1 || !relaisValide(o.relais) || !HEX64.test(String(o.code))) throw new Error('Invitation invalide.');
+  try { o = JSON.parse(depuisB64url(t.slice(PREFIXE.length))); } catch { throw new Error(tr("Invitation illisible.")); }
+  if (!o || o.v !== 1 || !relaisValide(o.relais) || !HEX64.test(String(o.code))) throw new Error(tr("Invitation invalide."));
   return { relais: o.relais, code: o.code };
 }

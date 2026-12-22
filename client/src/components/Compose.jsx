@@ -6,14 +6,19 @@ import { offerFile, newTransferId, newFileKey, encryptAttachment } from '../p2p.
 import { sendMail } from '../outbox.js';
 import { descripteurAEmettre, planDepot, adressesParDepot } from '../depot-app.js';
 import { stripImageMetadata } from '../images.js';
-import { verifierDestinatairesFederes, cleSignatureRetenue, retenirCleSignature, estCertifiee, marquerCertifiee } from '../federation.js';
+import { verifierDestinatairesFederes, cleSignatureRetenue, retenirCleSignature, estCertifiee, marquerCertifiee, aClePQVue, marquerClePQVue } from '../federation.js';
 import Icon from './Icon.jsx';
+import { partagerParLaBox } from '../fichiers-box.js';
+import ChoisirFichierPartage from './ChoisirFichierPartage.jsx';
 import { estMaison } from '../domaines.js';
+import { verifierDestinatairesJournal, teteAPartager, garderAlertes } from '../transparence-client.js';
+import { tr, locale, unite } from '../i18n.js';
 
 const MAX_FILE = 50 * 1024 * 1024; // 50 Mo
-const fmtSize = (n) => (n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixed(0)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
+const fmtSize = (n) => (n < 1024 ? `${n} ${unite('o')}` : n < 1048576 ? `${(n / 1024).toFixed(0)} ${unite('Ko')}` : `${(n / 1048576).toFixed(1)} ${unite('Mo')}`);
 
 const splitAddr = (s) => String(s || '').split(/[,;]+/).map((x) => x.trim()).filter(Boolean);
+const nomFournisseur = (a) => ({ gmail: tr("Gmail"), outlook: tr("Outlook") }[a.provider] || tr("compte relié"));
 // Une adresse « externe » = une vraie adresse e-mail hors du domaine interne comet.mail.
 // Ces destinataires ne sont pas chiffrables E2EE → ils partent via un compte mail connecté (SMTP).
 // Une adresse maison (@crymios.mail comme @comet.mail) n'est jamais externe : elle part chiffrée.
@@ -36,6 +41,21 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
   // « Écrire un message » se réduit à À / Objet / corps / Envoyer ; les options avancées
   // (modèle, éphémère, envoi programmé) sont repliées derrière un bouton pour le geste courant.
   const [showOpts, setShowOpts] = useState(false);
+  // Box maison reliée et en ligne : un fichier peut être partagé depuis elle, chiffré, par un lien.
+  const [boxEnLigne, setBoxEnLigne] = useState(false);
+  // Un élément de « Fichiers » partagé par un lien (docs/stockage-et-fichiers.md, lot 3).
+  const [choixFichiers, setChoixFichiers] = useState(false);
+  useEffect(() => { api.get('/box').then((r) => setBoxEnLigne(!!r?.box?.connectee)).catch(() => {}); }, []);
+  async function partagerDepuisLaBox(fichier) {
+    if (!fichier) return;
+    setBusy(true);
+    try {
+      const p = await partagerParLaBox(fichier, { surProgres: (a, b) => setMsg(tr("Envoi chiffré vers votre box… {v1} %", { v1: Math.round((100 * a) / b) })) });
+      setBody((b) => tr("{v1}\n\n{nom} ({v3}), hébergé sur ma box, chiffré, disponible 7 jours :\n{lien}\n", { v1: b.replace(/\s+$/, ''), nom: p.nom, v3: fmtSize(p.taille), lien: p.lien }));
+      setMsg(tr("Lien ajouté au message. Le fichier reste sur votre box : il se télécharge tant qu’elle est allumée."));
+    } catch (e) { setMsg(tr("Partage depuis la box impossible : {message}", { message: e.message })); }
+    setBusy(false);
+  }
   const [recent, setRecent] = useState([]);
   const [sugOpen, setSugOpen] = useState(false);
   const [extAccounts, setExtAccounts] = useState([]); // comptes mail connectés (envoi externe)
@@ -44,6 +64,10 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
   const [extPicker, setExtPicker] = useState(null);   // { accounts, count, sample } | null
   const [aliases, setAliases] = useState([]);         // alias actifs = adresses « De » possibles (perso/pro)
   const [from, setFrom] = useState('');               // adresse d'émission ('' = email principal)
+  // « De » peut désigner un compte relié (Gmail, Outlook…) : « compte:<id> ». Il envoie alors aux
+  // destinataires hors Crymios ; la partie chiffrée part toujours de l'adresse Crymios.
+  const compteChoisi = from.startsWith('compte:') ? Number(from.slice(7)) : null;
+  const fromInterne = compteChoisi ? '' : from;
   const isDesktop = !!(typeof window !== 'undefined' && window.cometDesktop && window.cometDesktop.isDesktop);
   const [torrentOpt, setTorrentOpt] = useState({ enabled: false, retentionDays: 7, maxDownloads: 0 });
   const [torrentConfig, setTorrentConfig] = useState(null); // panneau post-envoi (rétention)
@@ -115,14 +139,14 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
     // Avertissement explicite : les fichiers > 50 Mo partent NON chiffrés (une seule fois,
     // pas lors du rappel après choix du compte externe).
     if (forcedExtId === null && files.some((f) => f.large)
-      && !window.confirm("Attention : les fichiers de plus de 50 Mo sont envoyés NON CHIFFRÉS. Ils sont hébergés sur le serveur et récupérables via un client BitTorrent ou un lien de téléchargement direct. Continuer ?")) {
+      && !window.confirm(tr("Attention : les fichiers de plus de 50 Mo sont envoyés NON CHIFFRÉS. Ils sont hébergés sur le serveur et récupérables via un client BitTorrent ou un lien de téléchargement direct. Continuer ?"))) {
       return;
     }
     setMsg(''); setBusy(true);
     try {
       const allTo = splitAddr(to).map(normalizeEmail).join(',');
       const allCc = splitAddr(cc).map(normalizeEmail).join(',');
-      if (!allTo && !allCc) { setMsg('Ajoutez au moins un destinataire.'); setBusy(false); return; }
+      if (!allTo && !allCc) { setMsg(tr("Ajoutez au moins un destinataire.")); setBusy(false); return; }
 
       // Résolution (étend les listes de diffusion + alias) → { email, publicKey }
       const toRes = await api.get(`/users/recipients?emails=${encodeURIComponent(allTo)}`);
@@ -139,31 +163,41 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
       const federes = [...toRes.recipients, ...ccRes.recipients].filter((r) => r.federe);
       if (federes.length) {
         if (files.length || schedule !== 'off' || eph !== 'off') {
-          setMsg('Vers un autre serveur Crymios : texte chiffré uniquement pour l’instant (ni pièce jointe, ni programmation, ni autodestruction).');
+          setMsg(tr("Vers un autre serveur Crymios : texte chiffré uniquement pour l’instant (ni pièce jointe, ni programmation, ni autodestruction)."));
           setBusy(false); return;
         }
         // Attestation de chaque clé par le serveur du destinataire, vérifiée sur l'appareil.
         const verif = await verifierDestinatairesFederes(federes);
         if (verif.erreurs.length) { setMsg(verif.erreurs.join(' · ')); setBusy(false); return; }
-        if (verif.avertissements.length && !window.confirm(`${verif.avertissements.join('\n\n')}\n\nEnvoyer quand même ?`)) { setBusy(false); return; }
+        if (verif.avertissements.length && !window.confirm(tr("{v1}\n\nEnvoyer quand même ?", { v1: verif.avertissements.join('\n\n') }))) { setBusy(false); return; }
         // Serveur du destinataire injoignable : son serveur nous avait attesté cette clé, le
         // message attendra son retour. On le dit avant, pas après.
         const enAttente = federes.filter((r) => r.federe.injoignable);
         if (enAttente.length) {
-          const lignes = enAttente.map((r) => `${r.email} : son serveur ne répond pas pour l’instant (clé vérifiée le ${new Date(r.federe.injoignable.attesteeLe).toLocaleDateString('fr-FR')}).`);
+          const lignes = enAttente.map((r) => tr("{email} : son serveur ne répond pas pour l’instant (clé vérifiée le {v2}).", { email: r.email, v2: new Date(r.federe.injoignable.attesteeLe).toLocaleDateString(locale()) }));
           const heures = enAttente[0].federe.injoignable.essaisPendantHeures;
-          if (!window.confirm(`${lignes.join('\n')}\n\nLe message partira dès que ce serveur répondra (nouvel essai pendant ${heures} h, puis vous serez prévenu s’il n’a pas pu partir).\n\nEnvoyer ?`)) { setBusy(false); return; }
+          if (!window.confirm(tr("{v1}\n\nLe message partira dès que ce serveur répondra (nouvel essai pendant {heures} h, puis vous serez prévenu s’il n’a pas pu partir).\n\nEnvoyer ?", { v1: lignes.join('\n'), heures }))) { setBusy(false); return; }
         }
       }
 
       // ── Chaque destinataire (fédérés compris) : la clé est-elle signée par son identité ? ──
       // (docs/confidentialite-persistante.md §2) Avant tout envoi, externe compris : un
       // envoi à moitié parti puis bloqué serait pire qu'un refus net.
-      const controle = await verifierClesDestinataires([...toRes.recipients, ...ccRes.recipients], { retenue: cleSignatureRetenue, certifie: estCertifiee });
+      const controle = await verifierClesDestinataires([...toRes.recipients, ...ccRes.recipients], { retenue: cleSignatureRetenue, certifie: estCertifiee, pqVue: aClePQVue });
+      // ── …et figure-t-elle au journal public des clés de ce serveur ? (docs/transparence-cles.md)
+      const journal = await verifierDestinatairesJournal([...toRes.recipients, ...ccRes.recipients], {
+        obtenirPreuve: (email) => api.get(`/transparence/preuve?email=${encodeURIComponent(email)}`),
+        obtenirCoherence: async (de, a) => (await api.get(`/transparence/coherence?de=${de}&a=${a}`)).preuve,
+      });
+      controle.erreurs.push(...journal.erreurs);
+      // Une preuve d'équivoque (deux têtes signées incompatibles) se garde, comme l'alerte.
+      if (journal.preuves.length) garderAlertes(myEmail, journal.erreurs, journal.preuves);
+      controle.confirmations.push(...journal.confirmations);
       if (controle.erreurs.length) { setMsg(controle.erreurs.join(' · ')); setBusy(false); return; }
-      if (controle.confirmations.length && !window.confirm(`${controle.confirmations.join('\n\n')}\n\nEnvoyer quand même ?`)) { setBusy(false); return; }
+      if (controle.confirmations.length && !window.confirm(tr("{v1}\n\nEnvoyer quand même ?", { v1: controle.confirmations.join('\n\n') }))) { setBusy(false); return; }
       for (const r of controle.aRetenir) retenirCleSignature(r.adresse, r.cle, { remplacer: r.remplacer });
       for (const a of controle.certifiees) marquerCertifiee(a);
+      for (const a of controle.pqCertifiees) marquerClePQVue(a);
 
       // Destinataires non Comet → routés via un compte mail connecté (SMTP).
       const externalTo = toRes.unknown.filter(isExternalAddr);
@@ -172,28 +206,29 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
       // Restent les @comet.mail inconnus (fautes de frappe) : ni chiffrables ni externes → ignorés.
       const badInternal = [...toRes.unknown, ...ccRes.unknown].filter((e) => !isExternalAddr(e));
       const relaisFrom = relaisSortant.addresses.includes(from) ? from : relaisSortant.addresses[0];
-      const useRelais = !forcedExtId && relaisSortant.configured && (relaisSortant.addresses.includes(from) || extAccounts.length === 0);
+      const useRelais = !forcedExtId && !compteChoisi && relaisSortant.configured && (relaisSortant.addresses.includes(from) || extAccounts.length === 0);
       if (externalAddrs.length && (files.length || schedule !== 'off' || eph !== 'off')) {
-        setMsg('Le courrier externe accepte actuellement le texte uniquement, sans programmation ni autodestruction. Retirez ces options avant l’envoi.');
+        setMsg(tr("Le courrier externe accepte actuellement le texte uniquement, sans programmation ni autodestruction. Retirez ces options avant l’envoi."));
         setBusy(false); return;
       }
       if (externalAddrs.length && !externalTo.length) {
-        setMsg('Ajoutez au moins une adresse externe dans le champ À.'); setBusy(false); return;
+        setMsg(tr("Ajoutez au moins une adresse externe dans le champ À.")); setBusy(false); return;
       }
 
       if (!hasInternal && externalAddrs.length === 0) {
-        setMsg('Aucun destinataire valide (adresse inconnue, liste vide ou jamais connecté).'); setBusy(false); return;
+        setMsg(tr("Aucun destinataire valide (adresse inconnue, liste vide ou jamais connecté).")); setBusy(false); return;
       }
 
       // Choix du compte d'envoi pour les destinataires externes.
-      let extAccountId = forcedExtId;
+      // Un compte relié choisi dans « De » : c'est lui qui envoie aux destinataires hors Crymios.
+      let extAccountId = forcedExtId || compteChoisi;
       let extUnavailable = []; // externes non envoyés faute de compte connecté
       if (externalAddrs.length > 0 && !extAccountId && !useRelais) {
         if (extAccounts.length === 0) {
           // Aucun compte connecté : bloquant s'il n'y a QUE des externes, sinon on
           // envoie aux internes et on signale les externes laissés de côté.
           if (!hasInternal) {
-            setMsg(`Pour écrire à ${externalAddrs[0]}, connectez d'abord un compte mail (Gmail, Outlook…) dans Paramètres.`);
+            setMsg(tr("Pour écrire à {v1}, connectez d'abord un compte mail (Gmail, Outlook…) dans Paramètres.", { v1: externalAddrs[0] }));
             setBusy(false); return;
           }
           extUnavailable = externalAddrs;
@@ -212,7 +247,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
         const fingerprint = JSON.stringify(payload);
         if (outboundAttempt.current?.fingerprint !== fingerprint) outboundAttempt.current = { fingerprint, requestId: crypto.randomUUID() };
         await api.post('/outbound/send', { ...payload, requestId: outboundAttempt.current.requestId });
-        extNote = `Pris en charge par le fournisseur d’envoi depuis ${relaisFrom} pour ${externalAddrs.length} destinataire(s) externe(s)`;
+        extNote = tr("Pris en charge par le fournisseur d’envoi depuis {relaisFrom} pour {length} destinataire(s) externe(s)", { relaisFrom, length: externalAddrs.length });
       }
       if (externalAddrs.length > 0 && extAccountId) {
         const acct = extAccounts.find((a) => a.id === extAccountId);
@@ -221,9 +256,9 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
             to: externalTo.join(', '), cc: externalCc.join(', ') || undefined,
             subject, text: body, inReplyTo: init.inReplyTo || undefined,
           });
-        } catch (e) { setMsg('Envoi externe impossible : ' + (e.message || e)); setBusy(false); return; }
-        extNote = `Mis en file pour ${externalAddrs.length} destinataire(s) externe(s) via ${acct ? acct.email : 'votre compte'}`
-          + (files.length ? ' (sans les pièces jointes, réservées au courrier interne chiffré)' : '');
+        } catch (e) { setMsg(tr("Envoi externe impossible : ") + (e.message || e)); setBusy(false); return; }
+        extNote = tr("Mis en file pour {length} destinataire(s) externe(s) via {v2}", { length: externalAddrs.length, v2: acct ? acct.email : 'votre compte' })
+          + (files.length ? tr(" (sans les pièces jointes, réservées au courrier interne chiffré)") : '');
       }
 
       // ── Envoi interne chiffré (E2EE) ─────────────────────────────────────
@@ -270,7 +305,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
               up = await resp.json().catch(() => null);
               if (!resp.ok) throw new Error(up?.error || `HTTP ${resp.status}`);
             } catch (e) {
-              throw new Error(`Échec de l'envoi de « ${f.file.name} » (fichier volumineux) : ${e.message || e}`);
+              throw new Error(tr("Échec de l'envoi de « {name} » (fichier volumineux) : {v2}", { name: f.file.name, v2: e.message || e }));
             }
             if (!up?.torrent?.url) throw new Error(`Le serveur n'a pas pu préparer le torrent de « ${f.file.name} ».`);
             attachments.push({
@@ -302,7 +337,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
             });
             if (!fallback.ok) {
               const error = await fallback.json().catch(() => null);
-              throw new Error(error?.error || `Échec du dépôt de « ${f.file.name} » (HTTP ${fallback.status}).`);
+              throw new Error(error?.error || tr("Échec du dépôt de « {name} » (HTTP {status}).", { name: f.file.name, status: fallback.status }));
             }
           }
           attachments.push({ transferId, filename: f.file.name, size: f.file.size, mimetype: f.file.type || 'application/octet-stream', key: f.key });
@@ -316,6 +351,10 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
           ? await descripteurAEmettre({ pour: autres[0].email, identite: signIdentity, moi: myEmail })
           : null;
         const objet = descripteur ? { subject, body, attachments, depot: descripteur } : { subject, body, attachments };
+        // Lot 2 du journal des clés : la dernière tête signée que cet appareil a vue voyage dans
+        // le contenu chiffré ; le lecteur la compare à la sienne (transparence-client.js).
+        const tete = teteAPartager();
+        if (tete) objet.journal = tete;
         // Signé par l'auteur quand son identité est ouverte (docs/signature-auteur.md) : les
         // lecteurs signés sont exactement ceux pour qui la clé du message est enveloppée.
         const contenu = signIdentity
@@ -326,7 +365,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
           encrypted: true, to: toEmails, cc: ccEmails,
           ciphertext: enc.ciphertext, iv: enc.iv, keys: enc.keys,
           inReplyTo: init.inReplyTo || null, draftId, ephemeral: ephemeralPayload(),
-          scheduledAt: scheduledAtValue(), fromEmail: from || undefined,
+          scheduledAt: scheduledAtValue(), fromEmail: fromInterne || undefined,
         };
         scheduled = !!payload.scheduledAt;
         // Et dans l'autre sens : un destinataire qui NOUS a donné un droit de dépôt reçoit chez
@@ -334,7 +373,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
         const plan = planDepot({
           moi: myEmail, nom: user.displayName, cleRsa: myPublicKey, cleSignature: signIdentity?.publicKey,
           destinataires: [...toRes.recipients, ...ccRes.recipients], a: toEmails, cc: ccEmails,
-          simple: !largeList.length && !scheduled && !payload.ephemeral && !from,
+          simple: !largeList.length && !scheduled && !payload.ephemeral && !fromInterne,
           parent: init.inReplyTo || null,
         });
         if (plan) payload.depot = plan;
@@ -347,7 +386,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
         }
 
         const sent = await sendMail(payload);
-        if (sent.queued) { setMsg('Hors ligne — message interne mis en file d\'attente (nouvel essai chaque minute).'); setTimeout(onSent, 1800); return; }
+        if (sent.queued) { setMsg(tr("Hors ligne — message interne mis en file d'attente (nouvel essai chaque minute).")); setTimeout(onSent, 1800); return; }
         // Fichier(s) volumineux web-seedés → régler conservation + nb max de téléchargements.
         if (largeList.length) {
           setTorrentConfig({ list: largeList, retentionDays: torrentOpt.retentionDays ?? 7, maxDownloads: torrentOpt.maxDownloads || '' });
@@ -357,10 +396,10 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
 
       // ── Bilan ────────────────────────────────────────────────────────────
       const notes = [];
-      if (hasInternal) notes.push(`${scheduled ? 'Programmé' : 'Envoyé'} (chiffré)`);
+      if (hasInternal) notes.push(tr("{v1} (chiffré)", { v1: scheduled ? 'Programmé' : 'Envoyé' }));
       if (extNote) notes.push(extNote);
-      if (extUnavailable.length) notes.push(`Non envoyé à ${extUnavailable.join(', ')} (aucun compte mail connecté — voir Paramètres)`);
-      if (badInternal.length) notes.push(`Ignoré : ${badInternal.join(', ')}`);
+      if (extUnavailable.length) notes.push(tr("Non envoyé à {v1} (aucun compte mail connecté — voir Paramètres)", { v1: extUnavailable.join(', ') }));
+      if (badInternal.length) notes.push(tr("Ignoré : {v1}", { v1: badInternal.join(', ') }));
       if (extNote || extUnavailable.length || badInternal.length) { setMsg(notes.join(' · ')); setTimeout(onSent, 2400); }
       else onSent();
     } catch (e) {
@@ -376,7 +415,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
       const enc = await encryptMessage({ subject, body }, { [myEmail]: myPublicKey });
       const r = await api.post('/mail/draft', { id: draftId, to: allTo, cc: allCc, ciphertext: enc.ciphertext, iv: enc.iv, encKey: enc.keys[myEmail] });
       setDraftId(r.draftId);
-      setMsg('Brouillon chiffré enregistré.');
+      setMsg(tr("Brouillon chiffré enregistré."));
     } catch (e) { setMsg(e.message); }
     setBusy(false);
   }
@@ -385,11 +424,10 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
     return (
       <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) { setExtPicker(null); setBusy(false); } }}>
         <div className="compose" style={{ maxWidth: 440 }}>
-          <div className="compose-bar">Compte d'envoi externe<button onClick={() => { setExtPicker(null); setBusy(false); }} title="Fermer"><Icon name="close" size={18} /></button></div>
+          <div className="compose-bar">{tr("Compte d'envoi externe")}<button onClick={() => { setExtPicker(null); setBusy(false); }} title={tr("Fermer")}><Icon name="close" size={18} /></button></div>
           <div style={{ padding: '6px 16px 16px' }}>
             <p className="setting-desc" style={{ marginTop: 0 }}>
-              Ce message part vers <b>{extPicker.count} destinataire(s) externe(s)</b> (ex. {extPicker.sample}).
-              Choisissez le compte à utiliser pour l'envoi :
+              {tr("Ce message part vers <1>{count} destinataire(s) externe(s)</1> (ex. {sample}). Choisissez le compte à utiliser pour l'envoi :", { count: extPicker.count, sample: extPicker.sample }, [<b />])}
             </p>
             <div className="card">
               {extPicker.accounts.map((a) => (
@@ -405,7 +443,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
               ))}
             </div>
             <div className="modal-foot" style={{ marginTop: 12 }}>
-              <button type="button" className="btn ghost" onClick={() => { setExtPicker(null); setBusy(false); }}>Annuler</button>
+              <button type="button" className="btn ghost" onClick={() => { setExtPicker(null); setBusy(false); }}>{tr("Annuler")}</button>
             </div>
           </div>
         </div>
@@ -417,19 +455,19 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
     return (
       <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) { setTorrentConfig(null); onSent(); } }}>
         <div className="compose" style={{ maxWidth: 460 }}>
-          <div className="compose-bar">Fichier volumineux envoyé · torrent<button onClick={() => { setTorrentConfig(null); onSent(); }} title="Fermer"><Icon name="close" size={18} /></button></div>
+          <div className="compose-bar">{tr("Fichier volumineux envoyé · torrent")}<button onClick={() => { setTorrentConfig(null); onSent(); }} title={tr("Fermer")}><Icon name="close" size={18} /></button></div>
           <div style={{ padding: '6px 16px 16px' }}>
-            <p className="setting-desc" style={{ marginTop: 0 }}>Vos fichiers (&gt; 50 Mo) sont hébergés sur le serveur (<b>non chiffrés</b>) et partagés en <b>torrent web-seed</b> : le destinataire les récupère via <b>un client BitTorrent</b> (sans pair requis) ou en téléchargement direct. Le plafond concerne les téléchargements directs effectués en une seule fois. Il ne limite ni les téléchargements torrent ni les reprises partielles. La durée de conservation borne la disponibilité sur ce serveur.</p>
+            <p className="setting-desc" style={{ marginTop: 0 }}>{tr("Vos fichiers (> 50 Mo) sont hébergés sur le serveur (<1>non chiffrés</1>) et partagés en <2>torrent web-seed</2> : le destinataire les récupère via <3>un client BitTorrent</3> (sans pair requis) ou en téléchargement direct. Le plafond concerne les téléchargements directs effectués en une seule fois. Il ne limite ni les téléchargements torrent ni les reprises partielles. La durée de conservation borne la disponibilité sur ce serveur.", null, [<b />, <b />, <b />])}</p>
             {torrentConfig.list.map((it) => <div key={it.infoHash} className="att-chip" style={{ marginBottom: 6 }}><Icon name="paperclip" size={13} /> {it.filename}</div>)}
-            <div className="field" style={{ marginTop: 10 }}><label>Conservation</label>
+            <div className="field" style={{ marginTop: 10 }}><label>{tr("Conservation")}</label>
               <select value={torrentConfig.retentionDays} onChange={(e) => setTorrentConfig({ ...torrentConfig, retentionDays: e.target.value })}>
-                <option value="1">1 jour</option><option value="7">7 jours</option><option value="30">30 jours</option><option value="0">Tant que l'application tourne</option>
+                <option value="1">{tr("1 jour")}</option><option value="7">{tr("7 jours")}</option><option value="30">{tr("30 jours")}</option><option value="0">{tr("Tant que l'application tourne")}</option>
               </select>
             </div>
-            <div className="field" style={{ marginTop: 8 }}><label>Téléchargements complets max, hors torrent/reprises</label>
-              <input type="number" min="0" placeholder="illimité" value={torrentConfig.maxDownloads} onChange={(e) => setTorrentConfig({ ...torrentConfig, maxDownloads: e.target.value })} />
+            <div className="field" style={{ marginTop: 8 }}><label>{tr("Téléchargements complets max, hors torrent/reprises")}</label>
+              <input type="number" min="0" placeholder={tr("illimité")} value={torrentConfig.maxDownloads} onChange={(e) => setTorrentConfig({ ...torrentConfig, maxDownloads: e.target.value })} />
             </div>
-            <div className="modal-foot" style={{ marginTop: 14 }}><button className="btn" onClick={finishTorrent}>Terminer</button></div>
+            <div className="modal-foot" style={{ marginTop: 14 }}><button className="btn" onClick={finishTorrent}>{tr("Terminer")}</button></div>
           </div>
         </div>
       </div>
@@ -443,16 +481,17 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="compose">
         <div className="compose-bar">
-          Nouveau message{typedExternal.length ? ' · courrier externe' : ' · chiffré'}
-          <button onClick={onClose} title="Fermer"><Icon name="close" size={18} /></button>
+          {tr("Nouveau message{v1}", { v1: typedExternal.length ? ' · courrier externe' : tr(" · chiffré") })}
+          <button onClick={onClose} title={tr("Fermer")}><Icon name="close" size={18} /></button>
         </div>
 
-        {(aliases.length > 0 || relaisSortant.addresses.length > 0) && (
+        {(aliases.length > 0 || relaisSortant.addresses.length > 0 || extAccounts.length > 0) && (
           <div className="row">
-            <label>De</label>
-            <select value={from} onChange={(e) => setFrom(e.target.value)} style={{ flex: 1 }} title="Adresse d'envoi affichée au destinataire">
-              <option value="">{user.email} · principale</option>
+            <label>{tr("De")}</label>
+            <select value={from} onChange={(e) => setFrom(e.target.value)} style={{ flex: 1 }} title={tr("Adresse d'envoi affichée au destinataire")}>
+              <option value="">{tr("{email} · principale", { email: user.email })}</option>
               {aliases.map((a) => <option key={a.id} value={a.email}>{a.email}{a.label ? ` · ${a.label}` : ''}</option>)}
+              {extAccounts.map((a) => <option key={`compte:${a.id}`} value={`compte:${a.id}`}>{a.email} · {nomFournisseur(a)}</option>)}
             </select>
           </div>
         )}
@@ -465,7 +504,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
         </div>
         {sugOpen && recent.filter((r) => !splitAddr(to).map(normalizeEmail).includes(normalizeEmail(r.email))).length > 0 && (
           <div className="sug-recent">
-            <span className="sug-label">Récents</span>
+            <span className="sug-label">{tr("Récents")}</span>
             {recent.filter((r) => !splitAddr(to).map(normalizeEmail).includes(normalizeEmail(r.email))).map((r) => (
               <button type="button" key={r.email} className="sug-chip" title={r.email}
                 onMouseDown={(e) => { e.preventDefault(); addRecipient(r.email); }}>
@@ -480,27 +519,36 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
         {typedExternal.length > 0 && (
           <div className="hint" style={{ margin: '2px 14px 4px', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Icon name="mail" size={13} style={{ flexShrink: 0, color: extAccounts.length ? 'var(--accent)' : 'var(--danger)' }} />
-            {fedEtat.active && <span>Sur un autre serveur Crymios, le message part chiffré de bout en bout ; sinon : </span>}
-            {relaisSortant.configured && (relaisSortant.addresses.includes(from) || extAccounts.length === 0)
-              ? <span>Envoi depuis <b>{relaisSortant.addresses.includes(from) ? from : relaisSortant.addresses[0]}</b> via le relais d'envoi (non chiffré de bout en bout).</span>
+            {fedEtat.active && <span>{tr("Sur un autre serveur Crymios, le message part chiffré de bout en bout ; sinon :")} </span>}
+            {compteChoisi
+              ? <span>{tr("Les destinataires hors Crymios recevront le message de <1>{email}</1> (non chiffré de bout en bout) ; ceux de Crymios, chiffré, de votre adresse Crymios.", { email: extAccounts.find((a) => a.id === compteChoisi)?.email }, [<b />])}</span>
+              : relaisSortant.configured && (relaisSortant.addresses.includes(from) || extAccounts.length === 0)
+              ? <span>{tr("Envoi depuis <1>{v1}</1>  {v2} (non chiffré de bout en bout).", { v1: relaisSortant.addresses.includes(from) ? from : relaisSortant.addresses[0], v2: relaisSortant.relais === 'smtp' ? tr("par le relais d’envoi de votre serveur") : tr("via le relais d'envoi") }, [<b />])}</span>
               : extAccounts.length === 0
-              ? <span>Adresse externe détectée — connectez un compte mail (Gmail, Outlook…) dans <b>Paramètres</b> pour l'envoyer.</span>
+              ? <span>{tr("Adresse externe détectée — connectez un compte mail (Gmail, Outlook…) dans <1>Paramètres</1> pour l'envoyer.", null, [<b />])}</span>
               : extAccounts.length === 1
-                ? <span>Les destinataires hors Crymios partiront via <b>{extAccounts[0].email}</b> (non chiffré de bout en bout).</span>
-                : <span>Vous choisirez le compte d'envoi pour les destinataires hors Crymios.</span>}
+                ? <span>{tr("Les destinataires hors Crymios partiront via <1>{email}</1> (non chiffré de bout en bout).", { email: extAccounts[0].email }, [<b />])}</span>
+                : <span>{tr("Vous choisirez le compte d'envoi pour les destinataires hors Crymios.")}</span>}
           </div>
         )}
-        <div className="row"><label>Objet</label><input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Objet du message" /></div>
-        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Écrivez votre message…" />
+        <div className="row"><label>{tr("Objet")}</label><input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder={tr("Objet du message")} /></div>
+        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder={tr("Écrivez votre message…")} />
+        {choixFichiers && (
+          <ChoisirFichierPartage externe={typedExternal.length > 0} fermer={() => setChoixFichiers(false)} inserer={(t) => {
+            setBody((b) => `${b.replace(/\s+$/, '')}\n\n${t}\n`);
+            setChoixFichiers(false);
+            setMsg(tr("Lien ajouté au message. Les fichiers partagés s’afficheront sous le message chez le destinataire."));
+          }} />
+        )}
 
         {files.length > 0 && (
           <div className="att-row">
             {files.map((f) => (
-              <span key={f.transferId} className="att-chip" title={f.large ? 'Fichier volumineux (> 50 Mo) — hébergé sur le serveur, NON chiffré' : 'Transfert pair-à-pair, chiffré'}>
+              <span key={f.transferId} className="att-chip" title={f.large ? tr("Fichier volumineux (> 50 Mo) — hébergé sur le serveur, NON chiffré") : tr("Transfert pair-à-pair, chiffré")}>
                 <Icon name="paperclip" size={13} /> {f.file.name} <span className="att-size">{fmtSize(f.file.size)}</span>
-                {f.stripped && <span className="att-size" style={{ color: '#16a34a' }} title="Métadonnées EXIF/géoloc retirées">· nettoyé</span>}
-                {f.large && <span className="att-size" style={{ color: 'var(--danger)' }} title="Fichier volumineux (> 50 Mo) — envoyé NON chiffré via le serveur (un client BitTorrent)">· non chiffré</span>}
-                <button onClick={() => removeFile(f.transferId)} title="Retirer"><Icon name="close" size={12} /></button>
+                {f.stripped && <span className="att-size" style={{ color: '#16a34a' }} title={tr("Métadonnées EXIF/géoloc retirées")}>{tr("· nettoyé")}</span>}
+                {f.large && <span className="att-size" style={{ color: 'var(--danger)' }} title={tr("Fichier volumineux (> 50 Mo) — envoyé NON chiffré via le serveur (un client BitTorrent)")}>{tr("· non chiffré")}</span>}
+                <button onClick={() => removeFile(f.transferId)} title={tr("Retirer")}><Icon name="close" size={12} /></button>
               </span>
             ))}
           </div>
@@ -508,47 +556,56 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
         {files.some((f) => f.large) && (
           <div className="hint" style={{ margin: '2px 14px 6px', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Icon name="paperclip" size={13} style={{ flexShrink: 0, color: 'var(--danger)' }} />
-            <span><b>Fichier de plus de 50 Mo</b> : envoyé <b>non chiffré</b> (hébergé sur le serveur, partagé via un client BitTorrent ou lien direct).</span>
+            <span>{tr("<1>Fichier de plus de 50 Mo</1> : envoyé <2>non chiffré</2> (hébergé sur le serveur, partagé via un client BitTorrent ou lien direct).", null, [<b />, <b />])}</span>
           </div>
         )}
 
         <div className="compose-foot">
-          <button className="btn" disabled={busy} onClick={() => send()}><Icon name={schedule === 'off' ? 'send' : 'clock'} size={16} /> {schedule === 'off' ? 'Envoyer' : 'Programmer'}</button>
-          <button className="btn ghost" disabled={busy} onClick={saveDraft}>Brouillon</button>
-          <label className="icon-btn" title="Joindre un fichier" style={{ cursor: 'pointer' }}>
+          <button className="btn" disabled={busy} onClick={() => send()}><Icon name={schedule === 'off' ? 'send' : 'clock'} size={16} /> {schedule === 'off' ? tr("Envoyer") : tr("Programmer")}</button>
+          <button className="btn ghost" disabled={busy} onClick={saveDraft}>{tr("Brouillon")}</button>
+          <label className="icon-btn" title={tr("Joindre un fichier")} style={{ cursor: 'pointer' }}>
             <Icon name="paperclip" size={16} />
             <input type="file" multiple style={{ display: 'none' }} onChange={(e) => { addFiles([...e.target.files]); e.target.value = ''; }} />
           </label>
-          <button type="button" className={`icon-btn ${showOpts ? 'active' : ''}`} title="Plus d'options : modèle, message éphémère, envoi programmé" aria-expanded={showOpts} onClick={() => setShowOpts((v) => !v)}>
+          <button type="button" className="icon-btn" title={tr("Partager depuis mes fichiers : un lien chiffré, à ouvrir avec ou sans compte")} disabled={busy} onClick={() => setChoixFichiers(true)}>
+            <Icon name="link" size={16} />
+          </button>
+          {boxEnLigne && (
+            <label className="icon-btn" title={tr("Partager un fichier depuis ma box maison : chiffré, il reste chez vous et se télécharge par un lien")} style={{ cursor: 'pointer' }}>
+              <Icon name="shield" size={16} />
+              <input type="file" style={{ display: 'none' }} disabled={busy} onChange={(e) => { partagerDepuisLaBox(e.target.files[0]); e.target.value = ''; }} />
+            </label>
+          )}
+          <button type="button" className={`icon-btn ${showOpts ? 'active' : ''}`} title={tr("Plus d'options : modèle, message éphémère, envoi programmé")} aria-expanded={showOpts} onClick={() => setShowOpts((v) => !v)}>
             <Icon name="sliders" size={16} />
           </button>
           {showOpts && (<>
             {templates.length > 0 && (
-              <label className="eph-select" title="Insérer un modèle">
+              <label className="eph-select" title={tr("Insérer un modèle")}>
                 <Icon name="draft" size={15} />
                 <select value="" onChange={(e) => applyTemplate(e.target.value)}>
-                  <option value="">Modèle…</option>
+                  <option value="">{tr("Modèle…")}</option>
                   {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </label>
             )}
-            <label className="eph-select" title="Message éphémère">
+            <label className="eph-select" title={tr("Message éphémère")}>
               <Icon name="clock" size={15} />
               <select value={eph} onChange={(e) => setEph(e.target.value)}>
-                <option value="off">Permanent</option>
-                <option value="burn">Détruit après lecture</option>
-                <option value="3600">Expire dans 1 h</option>
-                <option value="86400">Expire dans 24 h</option>
-                <option value="604800">Expire dans 7 jours</option>
+                <option value="off">{tr("Permanent")}</option>
+                <option value="burn">{tr("Détruit après lecture")}</option>
+                <option value="3600">{tr("Expire dans 1 h")}</option>
+                <option value="86400">{tr("Expire dans 24 h")}</option>
+                <option value="604800">{tr("Expire dans 7 jours")}</option>
               </select>
             </label>
-            <label className="eph-select" title="Envoi programmé">
+            <label className="eph-select" title={tr("Envoi programmé")}>
               <Icon name="send" size={15} />
               <select value={schedule} onChange={(e) => setSchedule(e.target.value)}>
-                <option value="off">Maintenant</option>
-                <option value="1h">Dans 1 heure</option>
-                <option value="tomorrow">Demain 8 h</option>
-                <option value="custom">Date précise…</option>
+                <option value="off">{tr("Maintenant")}</option>
+                <option value="1h">{tr("Dans 1 heure")}</option>
+                <option value="tomorrow">{tr("Demain 8 h")}</option>
+                <option value="custom">{tr("Date précise…")}</option>
               </select>
             </label>
             {schedule === 'custom' && <input type="datetime-local" className="sched-input" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />}

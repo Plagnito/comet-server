@@ -12,10 +12,10 @@
 //  • ce qui pointe vers l'organisation ou d'autres comptes de l'ancien serveur (projet,
 //    salle, assignation) est remis à vide : ces données ne partent pas ;
 //  • chaque correspondant de l'ancien serveur devient un correspondant distant, avec ses clés.
-import { db } from '../db.js';
+import { db, colonnesContenu, poidsContenu } from '../db.js';
 import { AppError } from '../util/errors.js';
 import { adresseDe, correspondant } from '../federation/service.js';
-import { domaineLocal } from '../federation/config.js';
+import { domaineLocal, decouper } from '../federation/config.js';
 
 export const VERSION_PAQUET = 1;
 const PAGE_ELEMENTS = 200;
@@ -85,15 +85,14 @@ export function pageDuPaquet(userId, curseur = null) {
   const items = [];
   let octets = 0;
   for (const it of db.prepare('SELECT * FROM mail_items WHERE user_id = ? AND id > ? ORDER BY id LIMIT ?').all(userId, Number(curseur) || 0, PAGE_ELEMENTS)) {
-    const m = db.prepare('SELECT ciphertext, body, body_html FROM messages WHERE id = ?').get(it.message_id) || {};
-    const poids = (m.ciphertext || '').length + (m.body || '').length + (m.body_html || '').length;
+    const poids = db.prepare(`SELECT ${poidsContenu('messages')} AS n FROM messages WHERE id = ?`).get(it.message_id)?.n || 0;
     if (items.length && octets + poids > PAGE_OCTETS) break;
     items.push(it); octets += poids;
   }
   if (!items.length) return { page: { items: [] }, suivant: null };
   const mids = [...new Set(items.map((i) => i.message_id))];
   const ph = mids.map(() => '?').join(',');
-  const messages = db.prepare(`SELECT * FROM messages WHERE id IN (${ph})`).all(...mids);
+  const messages = db.prepare(`SELECT *, ${colonnesContenu('messages', { strict: true })} FROM messages WHERE id IN (${ph})`).all(...mids);
   const recipients = db.prepare(`SELECT * FROM recipients WHERE message_id IN (${ph})`).all(...mids);
   const cles = db.prepare(`SELECT * FROM message_keys WHERE user_id = ? AND message_id IN (${ph})`).all(userId, ...mids);
   const pieces = db.prepare(`SELECT id, message_id, idx, filename, mimetype, size, etat FROM mail_attachments WHERE message_id IN (${ph})`).all(...mids);
@@ -146,7 +145,13 @@ export function reconstruire(pages, { email }) {
   db.exec('BEGIN IMMEDIATE');
   try {
     // L'identité : insérée en une fois (les déclencheurs de clés ne jouent qu'à la mise à jour).
-    const userId = inserer('users', { ...c, listed: 0 }, { email: adresse, is_admin: 0, is_system: 0, is_box: 0 });
+    // Seuls les champs que le DÉPART a le droit d'envoyer (CHAMPS_COMPTE) sont repris : le
+    // paquet vient d'un autre serveur, que rien n'oblige à respecter cette liste. Sans ce
+    // filtre, une colonne de droits (org_id + org_role, can_pipelines, atlas_player_id…)
+    // passait telle quelle — un serveur quelconque faisait arriver un responsable d'une
+    // entreprise d'ici (audit du 30/11/2026, F-E30016).
+    const champs = Object.fromEntries(CHAMPS_COMPTE.filter((k) => Object.hasOwn(c, k)).map((k) => [k, c[k]]));
+    const userId = inserer('users', { ...champs, listed: 0 }, { email: adresse, is_admin: 0, is_system: 0, is_box: 0 });
 
     // Personnel. Les catégories d'abord : leurs numéros servent aux dossiers « cat:<n> ».
     const p = entete.perso || {};
@@ -183,6 +188,15 @@ export function reconstruire(pages, { email }) {
       for (const f of page.correspondants || []) {
         if (gens.has(f.ref)) continue;
         if (!f.adresse) { gens.set(f.ref, null); continue; }
+        // Un correspondant que ce serveur connaît DÉJÀ garde sa fiche telle quelle : ses clés
+        // et son nom viennent de son propre serveur (attestation Ed25519), pas de l'ancien
+        // serveur de la personne qui arrive. Sinon n'importe quel serveur de départ réécrivait
+        // la clé et le nom affiché de n'importe quel correspondant (F-B8BB79). Un inconnu est
+        // créé avec ce que l'ancien serveur en disait — c'est sous ces clés que la personne
+        // lisait déjà son courrier — et sera revérifié auprès de son serveur au premier envoi.
+        const p = decouper(f.adresse);
+        const connu = p && db.prepare('SELECT id, distant_domaine FROM users WHERE email = ?').get(p.adresse);
+        if (connu?.distant_domaine) { gens.set(f.ref, connu.id); continue; }
         gens.set(f.ref, correspondant(f.adresse, { nom: f.nom, cle: f.cle, cleSignature: f.cleSignature || undefined }).id);
       }
       const qui = (ref, proprietaire) => (ref === proprietaire ? userId : gens.get(ref) ?? null);

@@ -31,12 +31,12 @@ const GENERAL_NAME = 'Général';
 const generalOf = (orgId) => db.prepare("SELECT id, name, description FROM channels WHERE org_id = ? AND kind = 'general'").get(orgId);
 // Membres de l'org capables de RECEVOIR la clé : il leur faut une clé publique.
 const orgKeyable = (orgId) => db.prepare(
-  "SELECT id, email, display_name AS displayName, public_key AS publicKey FROM users WHERE org_id = ? AND is_system = 0 AND is_box = 0 AND public_key IS NOT NULL AND public_key != '' ORDER BY display_name"
+  "SELECT id, email, display_name AS displayName, public_key AS publicKey, sign_public_key AS signPublicKey, pq_public_key AS pqPublicKey, cert_pq AS certPq FROM users WHERE org_id = ? AND is_system = 0 AND is_box = 0 AND public_key IS NOT NULL AND public_key != '' ORDER BY display_name"
 ).all(orgId);
 // Ceux d'entre eux qui ne sont pas encore membres du canal (rattrapage : arrivés
 // après la création, ou sans clés E2EE à ce moment-là).
 const orgMissing = (orgId, channelId) => db.prepare(
-  `SELECT u.id, u.email, u.display_name AS displayName, u.public_key AS publicKey FROM users u
+  `SELECT u.id, u.email, u.display_name AS displayName, u.public_key AS publicKey, u.sign_public_key AS signPublicKey, u.pq_public_key AS pqPublicKey, u.cert_pq AS certPq FROM users u
    WHERE u.org_id = ? AND u.is_system = 0 AND u.is_box = 0 AND u.public_key IS NOT NULL AND u.public_key != ''
      AND NOT EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = ? AND cm.user_id = u.id)
    ORDER BY u.display_name`

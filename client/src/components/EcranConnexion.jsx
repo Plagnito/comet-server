@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import Marque from './Marque.jsx';
+import { tr } from '../i18n.js';
 
 const DUREE_SORTIE = 240;
 
@@ -25,7 +26,7 @@ export function useEtapes(initiale, donneesInitiales = {}) {
 }
 
 /** Le bouton n'apparaît que quand `pret` ; pendant `occupe`, une roue et `attente` à sa place. */
-export function Actions({ occupe, attente = 'Vérification…', children }) {
+export function Actions({ occupe, attente = tr("Vérification…"), children }) {
   return (
     <div className="cx-actions">
       {occupe ? <span className="cx-attente"><span className="cx-roue" /> {attente}</span> : children}
@@ -33,7 +34,7 @@ export function Actions({ occupe, attente = 'Vérification…', children }) {
   );
 }
 
-export function Continuer({ pret, children = 'Continuer', danger = false }) {
+export function Continuer({ pret, children = tr("Continuer"), danger = false }) {
   return (
     <button type="submit" className={`cx-btn${danger ? ' cx-danger' : ''}`} hidden={!pret} aria-hidden={!pret}>
       {children} <span className="cx-fleche" aria-hidden="true">→</span>
@@ -49,7 +50,7 @@ export default function EcranConnexion({ etape, sortie, haut, children }) {
   return (
     <div className="cx">
       <div className="cx-voile" aria-hidden="true" />
-      <div className="cx-marque"><span className="cx-pastille"><Marque size={30} /></span> Crymios</div>
+      <div className="cx-marque"><span className="cx-pastille"><Marque size={30} /></span> {tr("Crymios")}</div>
       {haut && <div className="cx-haut">{haut}</div>}
       <main className="cx-main">
         <div key={etape.n} className={`cx-etape ${sortie ? 'cx-sort' : 'cx-entre'}`} aria-live="polite">{children}</div>

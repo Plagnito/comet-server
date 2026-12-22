@@ -3,6 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { Writable } from 'node:stream';
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, unlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -24,7 +25,7 @@ const uploadEnv = {
 };
 const previousEnv = Object.fromEntries(Object.keys(uploadEnv).map((key) => [key, process.env[key]]));
 Object.assign(process.env, uploadEnv);
-let server; let alice; let bob;
+let server; let alice; let bob; let streamBlob;
 const ids = new Set([legacyId]);
 const users = [];
 const pending = new Set();
@@ -64,7 +65,8 @@ function stream(value, who = alice, route = '/large') {
 }
 
 beforeAll(async () => {
-  const { default: router } = await import('../src/routes/attachments.js');
+  const { default: router, streamBlob: servir } = await import('../src/routes/attachments.js');
+  streamBlob = servir;
   const app = express(); app.use(express.json()); app.use('/api/attachments', router);
   server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
 });
@@ -171,6 +173,26 @@ describe('Pièces jointes — admission, intégrité et ressources', () => {
     const entier = await request(server).get(`/api/attachments/${value}/webseed`).buffer(true).parse((res, cb) => { let n = 0; res.on('data', (c) => { n += c.length; }); res.on('end', () => cb(null, n)); });
     expect(entier.status).toBe(200);
     expect(entier.body).toBe(16 * 1024 * 1024);
+  });
+  // Un client qui a tout reçu peut raccrocher avant que le serveur ait vu la fin de son écriture
+  // (22/12 : 13 fois sur 22 900). Non compté, ce téléchargement laissait passer un de plus.
+  it('compte un fichier envoyé en entier même si le client raccroche aussitôt, pas un envoi coupé', async () => {
+    const compte = (value) => db.prepare('SELECT downloads FROM large_transfers WHERE transfer_id = ?').get(value).downloads;
+    const raccrocherApres = async (octets) => {
+      const value = id(); expect((await upload(value)).status).toBe(201);
+      const path = join(blobDir, readdirSync(blobDir).find((n) => n.includes(value) && !n.endsWith('.torrent')));
+      writeFileSync(path, Buffer.alloc(200_000, 1)); // plusieurs morceaux de lecture
+      let recu = 0;
+      const res = new Writable({ write(morceau, _e, suite) { recu += morceau.length; if (recu >= octets) this.destroy(); else suite(); } });
+      Object.assign(res, { setHeader() {}, removeHeader() {} });
+      const ferme = new Promise((ok) => res.once('close', ok));
+      streamBlob({ headers: {} }, res, { path, count: true, transferId: value });
+      await ferme;
+      expect(res.writableFinished).toBe(false);
+      return compte(value);
+    };
+    expect(await raccrocherApres(200_000)).toBe(1);
+    expect(await raccrocherApres(100_000)).toBe(0);
   });
   it('refuse un transfert expiré avant le passage du nettoyage périodique', async () => {
     const value = id(); expect((await upload(value)).status).toBe(201);

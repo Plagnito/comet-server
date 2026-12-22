@@ -4,8 +4,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import Icon from './Icon.jsx';
+import { tr } from '../i18n.js';
 
-const STATUTS = { en_attente: 'en attente', acceptee: 'acceptée', refusee: 'refusée' };
+const STATUTS = { en_attente: tr("en attente"), acceptee: tr("acceptée"), refusee: tr("refusée") };
 
 export default function AdminDomainesPro() {
   const [demandes, setDemandes] = useState(null);
@@ -17,12 +18,12 @@ export default function AdminDomainesPro() {
 
   const agir = async (fn) => { setMsg(''); try { await fn(); charger(); } catch (e) { setMsg(e.message); } };
   const accepter = (d) => {
-    if (window.confirm(`Accepter le domaine ${d.domain} pour « ${d.orgName || `organisation #${d.orgId}`} » ?\n\nChaque membre recevra une adresse à ce domaine, et il restera attaché à cette organisation.`)) {
+    if (window.confirm(tr("Accepter le domaine {domain} pour « {v2} » ?\n\nChaque membre recevra une adresse à ce domaine, et il restera attaché à cette organisation.", { domain: d.domain, v2: d.orgName || `organisation #${d.orgId}` }))) {
       agir(() => api.post(`/org-mail/admin/demandes/${d.id}/accepter`, {}));
     }
   };
   const refuser = (d) => {
-    const raison = window.prompt(`Pourquoi refuser ${d.domain} ? Le responsable recevra cette raison.`);
+    const raison = window.prompt(tr("Pourquoi refuser {domain} ? Le responsable recevra cette raison.", { domain: d.domain }));
     if (raison && raison.trim()) agir(() => api.post(`/org-mail/admin/demandes/${d.id}/refuser`, { reponse: raison.trim() }));
   };
   const enAttente = demandes.filter((d) => d.statut === 'en_attente').length;
@@ -30,27 +31,27 @@ export default function AdminDomainesPro() {
   return (
     <>
       <div className="setting-title" style={{ marginTop: 24, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 7 }}>
-        <Icon name="mail" size={16} /> Domaines des organisations {enAttente > 0 && <span className="tag">{enAttente} en attente</span>}
+        <Icon name="mail" size={16} /> {tr("Domaines des organisations")} {enAttente > 0 && <span className="tag">{tr("{enAttente} en attente", { enAttente })}</span>}
       </div>
       <div className="setting-desc" style={{ marginBottom: 10 }}>
-        Les responsables demandent un domaine <b>nom.mail</b> pour les adresses de leur équipe. Refusez un nom qui imite une marque, un service ou une autre organisation. Un domaine accepté ne pourra jamais passer à une autre organisation.
+        {tr("Les responsables demandent un domaine <1>nom.mail</1> pour les adresses de leur équipe. Refusez un nom qui imite une marque, un service ou une autre organisation. Un domaine accepté ne pourra jamais passer à une autre organisation.", null, [<b />])}
       </div>
       {msg && <div className="alert" style={{ marginBottom: 10 }}>{msg}</div>}
       <div className="card">
-        {demandes.length === 0 && <div className="empty" style={{ padding: 16 }}>Aucune demande.</div>}
+        {demandes.length === 0 && <div className="empty" style={{ padding: 16 }}>{tr("Aucune demande.")}</div>}
         {demandes.map((d) => (
           <div key={d.id} className="admin-row">
             <div className="ar-info">
               <div className="ar-name">@{d.domain} <span className="tag">{STATUTS[d.statut] || d.statut}</span></div>
               <div className="ar-mail">
-                {d.orgName || `Organisation #${d.orgId}`}{d.demandeur ? ` · ${d.demandeur.nom || d.demandeur.email}` : ''} · « {d.motif} »
-                {d.reponse && ` · réponse : « ${d.reponse} »`}
+                {d.orgName || tr("Organisation #{orgId}", { orgId: d.orgId })}{d.demandeur ? ` · ${d.demandeur.nom || d.demandeur.email}` : ''} · « {d.motif} »
+                {d.reponse && tr(" · réponse : « {reponse} »", { reponse: d.reponse })}
               </div>
             </div>
             {d.statut === 'en_attente' && (
               <>
-                <button className="icon-btn on" style={{ color: '#16a34a' }} onClick={() => accepter(d)}>Accepter</button>
-                <button className="icon-btn" onClick={() => refuser(d)}>Refuser</button>
+                <button className="icon-btn on" style={{ color: '#16a34a' }} onClick={() => accepter(d)}>{tr("Accepter")}</button>
+                <button className="icon-btn" onClick={() => refuser(d)}>{tr("Refuser")}</button>
               </>
             )}
           </div>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth.jsx';
+import { ReleveRelais } from './MonDomaine.jsx';
 import { api, getToken } from '../api.js';
 import { connectRealtime } from '../realtime.js';
 import { initP2P, onSignal } from '../p2p.js';
@@ -23,6 +24,7 @@ import Pipelines from '../modules/Pipelines.jsx';
 import Notes from '../modules/Notes.jsx';
 import Directory from '../modules/Directory.jsx';
 import Vault from '../modules/Vault.jsx';
+import Fichiers from '../modules/Fichiers.jsx';
 import Assistant from '../modules/Assistant.jsx';
 import Admin from '../modules/Admin.jsx';
 import { demarrerCanalBox, arreterCanalBox } from '../boxcanal-app.js';
@@ -34,6 +36,7 @@ import Projects from '../modules/Projects.jsx';
 import TimeTracking from '../modules/TimeTracking.jsx';
 import { MODULES, MODULE_GROUPS, GESTION_GROUPS, PRESENCE, Avatar } from './shell-meta.jsx';
 import { releverRegulierement } from '../invite-app.js';
+import { tr } from '../i18n.js';
 
 // Réexport pour compatibilité : d'anciens imports pointent encore vers AppShell.
 export { MODULES, PRESENCE, Avatar, initials } from './shell-meta.jsx';
@@ -223,8 +226,8 @@ export default function AppShell() {
     if (!away) return;
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-      const body = kind === 'ext' ? 'Un message est arrivé dans une boîte externe.' : 'Vous avez reçu un courrier chiffré.';
-      const n = new Notification('Crymios — nouveau message', { body, icon: '/icon-192.png', tag: 'comet-mail' });
+      const body = kind === 'ext' ? tr("Un message est arrivé dans une boîte externe.") : tr("Vous avez reçu un courrier chiffré.");
+      const n = new Notification(tr("Crymios — nouveau message"), { body, icon: '/icon-192.png', tag: 'comet-mail' });
       n.onclick = () => { window.focus(); n.close(); };
     } catch {}
   }
@@ -299,9 +302,10 @@ export default function AppShell() {
       'mail:sent': (m) => {
         setReloadKey((k) => k + 1);
         if (m && m.ok === false) {
-          const body = "Un e-mail externe n'a pas pu être envoyé : " + (m.error || 'erreur SMTP') + (m.definitif ? '' : '. Plusieurs tentatives ont échoué.');
+          const erreur = m.error ? tr(m.error) : tr("erreur SMTP");
+          const body = m.definitif ? tr("Un e-mail externe n'a pas pu être envoyé : {erreur}", { erreur }) : tr("Un e-mail externe n'a pas pu être envoyé : {erreur}. Plusieurs tentatives ont échoué.", { erreur });
           if ('Notification' in window && Notification.permission === 'granted') {
-            try { new Notification('Crymios — envoi échoué', { body, icon: '/icon-192.png', tag: 'comet-send-fail' }); } catch {}
+            try { new Notification(tr("Crymios — envoi échoué"), { body, icon: '/icon-192.png', tag: 'comet-send-fail' }); } catch {}
           } else { try { window.alert(body); } catch {} }
         }
       },
@@ -323,16 +327,16 @@ export default function AppShell() {
 
   const inboxUnread = counts.inbox?.unread || 0;
   const current = MODULES.find((m) => m.key === module);
-  const showSearch = ['mail', 'contacts', 'directory', 'vault', 'notes'].includes(module);
-  const moduleProps = { query, reloadKey, counts, openCompose, onChanged: loadCounts, onlineIds, chatPing, onOpenChannel: openChannel, onNavigate: navigate };
+  const showSearch = ['mail', 'contacts', 'directory', 'vault', 'notes', 'fichiers'].includes(module);
+  const moduleProps = { query, setQuery, reloadKey, counts, openCompose, onChanged: loadCounts, onlineIds, chatPing, onOpenChannel: openChannel, onNavigate: navigate };
 
   return (
     <div className="app">
       <nav className={`rail ${railOpen ? 'open' : ''}`}>
         <div className="rail-top">
           <div className="rail-logo"><Marque size={38} titre="Crymios" /></div>
-          {railOpen && <span className="rail-title">Crymios</span>}
-          <button className="rail-toggle" title={railOpen ? 'Réduire le menu' : 'Déployer le menu'} aria-label={railOpen ? 'Réduire le menu' : 'Déployer le menu'} onClick={toggleRail}>
+          {railOpen && <span className="rail-title">{tr("Crymios")}</span>}
+          <button className="rail-toggle" title={railOpen ? tr("Réduire le menu") : tr("Déployer le menu")} aria-label={railOpen ? tr("Réduire le menu") : tr("Déployer le menu")} onClick={toggleRail}>
             <Icon name={railOpen ? 'chevronLeft' : 'chevronRight'} size={18} />
           </button>
         </div>
@@ -349,7 +353,7 @@ export default function AppShell() {
             return (
               <div className={`rail-group ${catCollapsed ? 'cat-collapsed' : ''}`} key={g.id}>
                 {railOpen ? (
-                  <button className="rail-cat" onClick={() => toggleCat(g.id)} aria-expanded={!catCollapsed} title={catCollapsed ? 'Déplier' : 'Replier'}>
+                  <button className="rail-cat" onClick={() => toggleCat(g.id)} aria-expanded={!catCollapsed} title={catCollapsed ? tr("Déplier") : tr("Replier")}>
                     <span>{g.label}</span>
                     <span className="rail-cat-chev"><Icon name="chevronRight" size={12} /></span>
                   </button>
@@ -365,7 +369,7 @@ export default function AppShell() {
                       {m.key === 'mail' && inboxUnread > 0 && <span className="pip">{inboxUnread > 99 ? '99+' : inboxUnread}</span>}
                     </span>
                     {railOpen ? <span className="rail-label">{m.label}</span> : <span className="rail-tip">{m.label}</span>}
-                    {railOpen && m.adminOnly && <span className="tag" style={{ marginLeft: 'auto' }}>admin</span>}
+                    {railOpen && m.adminOnly && <span className="tag" style={{ marginLeft: 'auto' }}>{tr("admin")}</span>}
                   </button>
                 ))}
               </div>
@@ -388,23 +392,23 @@ export default function AppShell() {
       <div className="workspace">
         <header className="topbar">
           <div className="title">{current.label}</div>
-          <button className="palette-launch" onClick={() => setPaletteOpen(true)} title="Recherche & commandes (Ctrl+K)">
-            <Icon name="search" size={15} /> Rechercher <kbd>Ctrl K</kbd>
+          <button className="palette-launch" onClick={() => setPaletteOpen(true)} title={tr("Recherche & commandes (Ctrl+K)")}>
+            <Icon name="search" size={15} /> {tr("Rechercher <1>Ctrl K</1>", null, [<kbd />])}
           </button>
           {showSearch && (
             <div className="search">
               <span className="ico"><Icon name="search" size={16} /></span>
               <input
-                placeholder={module === 'mail' ? 'Rechercher dans le courrier…' : module === 'notes' ? 'Rechercher dans les notes…' : 'Rechercher un contact…'}
+                placeholder={module === 'mail' ? tr("Rechercher dans le courrier…") : module === 'notes' ? tr("Rechercher dans les notes…") : module === 'fichiers' ? tr("Rechercher dans vos fichiers…") : tr("Rechercher un contact…")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
           )}
           <div className="topbar-spacer" />
-          <div className="mode-switch" role="tablist" title="Basculer entre le mode habituel et le mode gestion">
-            <button className={`ms-opt ${mode === 'normal' ? 'active' : ''}`} onClick={() => switchMode('normal')}>Habituel</button>
-            <button className={`ms-opt ${mode === 'gestion' ? 'active' : ''}`} onClick={() => switchMode('gestion')}>Gestion</button>
+          <div className="mode-switch" role="tablist" title={tr("Basculer entre le mode habituel et le mode gestion")}>
+            <button className={`ms-opt ${mode === 'normal' ? 'active' : ''}`} onClick={() => switchMode('normal')}>{tr("Habituel")}</button>
+            <button className={`ms-opt ${mode === 'gestion' ? 'active' : ''}`} onClick={() => switchMode('gestion')}>{tr("Gestion")}</button>
           </div>
           <div className="topbar-spacer" />
           <div className="usermenu">
@@ -427,21 +431,20 @@ export default function AppShell() {
                 <div className="sep" />
                 <button onClick={toggleTheme}>
                   <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
-                  {theme === 'dark' ? 'Mode clair' : 'Mode sombre'}
+                  {theme === 'dark' ? tr("Mode clair") : tr("Mode sombre")}
                 </button>
                 <button onClick={() => { setSettingsOpen(true); setMenuOpen(false); }}>
-                  <Icon name="sliders" size={17} /> Paramètres {user.twoFactorEnabled && <span style={{ marginLeft: 'auto', fontSize: 11, color: '#16a34a', fontWeight: 700 }}>2FA</span>}
+                  <Icon name="sliders" size={17} /> {tr("Paramètres")} {user.twoFactorEnabled && <span style={{ marginLeft: 'auto', fontSize: 11, color: '#16a34a', fontWeight: 700 }}>2FA</span>}
                 </button>
                 <button onClick={toggleNotif}>
-                  <Icon name="bell" size={17} /> Notifications bureau
-                  <span style={{ marginLeft: 'auto', fontSize: 11, color: notifOn ? '#16a34a' : 'var(--muted)', fontWeight: 700 }}>{notifOn ? 'ON' : 'OFF'}</span>
+                  <Icon name="bell" size={17} /> {tr("Notifications bureau<1>{v1}</1>", { v1: notifOn ? 'ON' : 'OFF' }, [<span style={{ marginLeft: 'auto', fontSize: 11, color: notifOn ? '#16a34a' : 'var(--muted)', fontWeight: 700 }} />])}
                 </button>
                 <button onClick={() => { setShortcutsOpen(true); setMenuOpen(false); }}>
-                  <Icon name="board" size={17} /> Raccourcis clavier <kbd style={{ marginLeft: 'auto' }}>?</kbd>
+                  <Icon name="board" size={17} /> {tr("Raccourcis clavier <1>?</1>", null, [<kbd style={{ marginLeft: 'auto' }} />])}
                 </button>
-                {hasPIN() && <button onClick={() => { setMenuOpen(false); window.dispatchEvent(new Event('comet:lock')); }}><Icon name="lock" size={17} /> Verrouiller</button>}
+                {hasPIN() && <button onClick={() => { setMenuOpen(false); window.dispatchEvent(new Event('comet:lock')); }}><Icon name="lock" size={17} /> {tr("Verrouiller")}</button>}
                 <div className="sep" />
-                <button onClick={logout}><Icon name="logout" size={17} /> Se déconnecter</button>
+                <button onClick={logout}><Icon name="logout" size={17} /> {tr("Se déconnecter")}</button>
               </div>
             )}
           </div>
@@ -460,6 +463,7 @@ export default function AppShell() {
           {module === 'notes' && <Notes {...moduleProps} />}
           {module === 'assistant' && <Assistant {...moduleProps} />}
           {module === 'vault' && <Vault {...moduleProps} />}
+          {module === 'fichiers' && <Fichiers {...moduleProps} />}
           {module === 'admin' && user.isAdmin && <Admin {...moduleProps} />}
           {module === 'dashboard' && <Dashboard {...moduleProps} />}
           {module === 'reports' && <Reports {...moduleProps} />}
@@ -469,19 +473,20 @@ export default function AppShell() {
         </main>
       </div>
 
+      <ReleveRelais />
       {compose && <Compose init={compose} onClose={() => setCompose(null)} onSent={onSent} onDeferredSend={deferSend} />}
       {settingsOpen && <Settings section={typeof settingsOpen === 'string' ? settingsOpen : null} onClose={() => setSettingsOpen(false)} onAccountsChanged={() => setReloadKey((k) => k + 1)} />}
       {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} onNavigate={navigate} onCompose={(init) => { setPaletteOpen(false); openCompose(init); }} />}
       {shortcutsOpen && <ShortcutsHelp onClose={() => setShortcutsOpen(false)} />}
       {pendingSend && <UndoToast key={pendingSend.payload.iv} seconds={6} onUndo={undoSend} onDone={flushPending} />}
       {boxInjoignable && (
-        <button className="outbox-pill box-pill" title="Votre box maison ne répond pas : seul le courrier que le serveur garde encore est affiché." onClick={() => setSettingsOpen('confidentialite')}>
-          <Icon name="alert" size={14} /> Box maison hors ligne : boîte incomplète
+        <button className="outbox-pill box-pill" title={tr("Votre box maison ne répond pas : seul le courrier que le serveur garde encore est affiché.")} onClick={() => setSettingsOpen('confidentialite')}>
+          <Icon name="alert" size={14} /> {tr("Box maison hors ligne : boîte incomplète")}
         </button>
       )}
       {outboxCount > 0 && (
-        <button className="outbox-pill" title="Réessayer l'envoi maintenant" onClick={() => flushOutbox().then(setOutboxCount)}>
-          <Icon name="clock" size={14} /> {outboxCount} message{outboxCount > 1 ? 's' : ''} en file d'attente
+        <button className="outbox-pill" title={tr("Réessayer l'envoi maintenant")} onClick={() => flushOutbox().then(setOutboxCount)}>
+          <Icon name="clock" size={14} /> {tr("{outboxCount} message{v2} en file d'attente", { outboxCount, v2: outboxCount > 1 ? 's' : '' })}
         </button>
       )}
     </div>

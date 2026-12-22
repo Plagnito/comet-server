@@ -1,4 +1,4 @@
-import { db } from '../db.js';
+import { db, contenu, poidsContenu } from '../db.js';
 import { effacerElements } from './conservation.js';
 
 /**
@@ -40,8 +40,7 @@ export function resume(userId, { jours = JOURS_DEFAUT, now = null } = {}) {
   const j = borne(jours, JOURS_MIN, 36500, JOURS_DEFAUT);
   const r = db.prepare(`
     SELECT COUNT(*) AS n,
-           COALESCE(SUM(LENGTH(COALESCE(m.ciphertext, '')) + LENGTH(COALESCE(m.body, ''))
-                      + LENGTH(COALESCE(m.body_html, ''))), 0) AS octets
+           COALESCE(SUM(${poidsContenu('m')}), 0) AS octets
       FROM mail_items mi JOIN messages m ON m.id = mi.message_id
      WHERE mi.user_id = ? AND mi.folder NOT IN ${EXCLUS} AND mi.snoozed_until IS NULL
        AND ${filtreAge(now)}
@@ -61,8 +60,8 @@ export function page(userId, { jours = JOURS_DEFAUT, apres = 0, limite = 25, now
     SELECT mi.id AS itemId, mi.folder, mi.is_read AS isRead, mi.is_starred AS isStarred,
            mi.created_at AS recuLe,
            m.id AS messageId, m.thread_id AS threadId, m.sent_at AS sentAt,
-           m.is_encrypted AS chiffre, m.ciphertext, m.iv, mk.enc_key AS encKey,
-           m.subject, m.body, m.body_html AS bodyHtml,
+           m.is_encrypted AS chiffre, ${contenu('m', 'ciphertext', { strict: true })} AS ciphertext, m.iv, mk.enc_key AS encKey,
+           m.subject, ${contenu('m', 'body', { strict: true })} AS body, ${contenu('m', 'body_html', { strict: true })} AS bodyHtml,
            u.email AS fromEmail, u.display_name AS fromName,
            m.from_email AS fromEmailAffiche, m.ext_from_name AS extFromName
       FROM mail_items mi

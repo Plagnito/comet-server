@@ -27,12 +27,28 @@ export function localCommit() {
   catch { return null; }
 }
 
-async function remoteCommit() {
-  const r = await fetch(`https://api.github.com/repos/${REPO}/commits/${BRANCH}`, {
-    headers: { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'comet-updater', Accept: 'application/vnd.github+json' },
-  });
-  if (!r.ok) throw new Error(`GitHub API ${r.status}`);
-  return (await r.json()).sha;
+// Délai d'abandon de la question posée à GitHub. Sans lui, une connexion morte gardée
+// en réserve par fetch laissait la requête pendante À JAMAIS, sans erreur ni journal :
+// le 11/12/2026, une fusion est restée plus d'une heure sans être déployée, le
+// service n'écrivant plus rien, jusqu'à ce qu'un redémarrage relance la vérification.
+const DELAI_GITHUB_MS = Number(process.env.UPDATE_TIMEOUT_SEC) * 1000 || 30_000;
+
+export async function remoteCommit({ url = `https://api.github.com/repos/${REPO}/commits/${BRANCH}`, delaiMs = DELAI_GITHUB_MS } = {}) {
+  // Le signal couvre aussi la lecture du corps : une réponse qui s'arrête en route
+  // est abandonnée de la même façon.
+  const signal = AbortSignal.timeout(delaiMs);
+  let r;
+  try {
+    r = await fetch(url, {
+      headers: { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'comet-updater', Accept: 'application/vnd.github+json' },
+      signal,
+    });
+    if (!r.ok) throw new Error(`GitHub API ${r.status}`);
+    return (await r.json()).sha;
+  } catch (e) {
+    if (signal.aborted) throw new Error(`GitHub sans réponse après ${Math.round(delaiMs / 1000)} s`);
+    throw e;
+  }
 }
 
 function applyUpdate() {
@@ -53,7 +69,17 @@ function applyUpdate() {
   sh(`"${process.execPath}" node_modules/vite/bin/vite.js build`, join(repoRoot, 'client'));
 }
 
+let verificationEnCours = false;
+
 async function checkOnce() {
+  // Une seule vérification à la fois : si l'une traîne, la suivante ne s'empile pas
+  // dessus (et ne lance pas une seconde mise à jour en parallèle).
+  if (verificationEnCours) return;
+  verificationEnCours = true;
+  try { await verifier(); } finally { verificationEnCours = false; }
+}
+
+async function verifier() {
   const local = localCommit();
   if (!local) return;
   const remote = await remoteCommit();

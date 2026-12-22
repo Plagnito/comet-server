@@ -182,6 +182,13 @@ export function notifyUser(userId, obj) {
   if (live) {
     const data = JSON.stringify(obj);
     for (const ws of set) { if (liveSession(ws)) ws.send(data); }
+    // Comet est ouvert quelque part, mais le téléphone UnifiedPush est un AUTRE appareil :
+    // lui seul est réveillé, jamais un navigateur (il doublerait la notification de la page).
+    if (obj && PUSHABLE.has(obj.type)) {
+      import('./services/push.js')
+        .then((push) => push.pushToUser(userId, push.newMailPayload(obj.type === 'mail:ext' ? 'ext' : 'new'), { genres: ['unifiedpush'] }))
+        .catch(() => {});
+    }
     return;
   }
   // 🔴 AUCUN socket ouvert : l'utilisateur n'a pas Comet devant lui. C'est le seul

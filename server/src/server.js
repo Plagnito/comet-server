@@ -18,6 +18,7 @@ import authRoutes from './routes/auth.js';
 import { configurationIce, demandeAutorisee } from './services/ice.js';
 import userRoutes from './routes/users.js';
 import mailRoutes from './routes/mail.js';
+import mailAiRoutes from './routes/mail-ai.js';
 import calendarRoutes from './routes/calendar.js';
 import pushRoutes from './routes/push.js';
 import contactRoutes from './routes/contacts.js';
@@ -29,7 +30,12 @@ import templateRoutes from './routes/templates.js';
 import groupRoutes from './routes/groups.js';
 import vaultRoutes from './routes/vault.js';
 import attachmentRoutes, { sweepLargeTransfers } from './routes/attachments.js';
+import { maintenirVolumes } from './services/attachment-storage.js';
+import fichierRoutes from './routes/fichiers.js';
+import { balayerFichiers } from './services/fichiers.js';
 import adminRoutes from './routes/admin.js';
+import { compterRequetes } from './services/activite.js';
+import { suivreServeur } from './services/trafic.js';
 import chatRoutes from './routes/chat.js';
 import pipelineRoutes from './routes/pipelines.js';
 import connectorRoutes from './routes/connector.js';
@@ -46,6 +52,8 @@ import gestionRoutes from './routes/gestion.js';
 import appareilRoutes from './routes/appareils.js';
 import boxRoutes from './routes/box.js';
 import depotRoutes, { relaisBox } from './routes/depot.js';
+import boxFichiersRoutes from './routes/box-fichiers.js';
+import clesPqRoutes from './routes/cles-pq.js';
 import { depotActif, purgerDepot } from './services/depot.js';
 import inviteRoutes from './routes/invites.js';
 import orgMailRoutes from './routes/orgmail.js';
@@ -61,8 +69,12 @@ import conservationRoutes from './routes/conservation.js';
 import archiveRoutes from './routes/archive.js';
 import { demarrerConservation } from './services/conservation.js';
 import { demarrerPurge } from './services/remisedirecte.js';
+import { demarrerAnnonceLocale } from './services/annonce-locale.js';
 import federationRoutes, { wellKnown, entreServeurs } from './routes/federation.js';
+import { servirAssetLinks } from './services/app-android.js';
 import { demarrerFile as demarrerFileFederation } from './federation/service.js';
+import { demarrerAvis as demarrerAvisFichiers } from './federation/fichiers.js';
+import transparenceRoutes from './routes/transparence.js';
 import { redirectionNom } from './middleware/redirection-nom.js';
 import { adressesPubliques } from './util/adresse-publique.js';
 
@@ -91,6 +103,8 @@ app.use(securityHeaders());
 // Avant CORS et avant express.json : l'identité publique se lit de partout, et les
 // requêtes entre serveurs sont signées sur leur corps BRUT (cf. routes/federation.js).
 app.get('/.well-known/comet', wellKnown);
+// L'app Android est liée à ce domaine (passkeys) : public, sans redirection ni session.
+app.get('/.well-known/assetlinks.json', servirAssetLinks);
 app.use('/api/federation/v1', entreServeurs);
 
 // ── CORS restreint à une liste blanche d'origines ───────────────────────────
@@ -134,6 +148,8 @@ app.use(
   }),
 );
 
+// Compte les requêtes reçues par famille (Administration → Activité du serveur).
+app.use(compterRequetes);
 app.use(express.json({ limit: '2mb' }));
 
 // ── Limitation de débit (anti-DoS / anti-brute-force) ───────────────────────
@@ -189,6 +205,7 @@ app.get('/api/rtc-config', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/mail', mailRoutes);
+app.use('/api/mail-ia', mailAiRoutes);
 app.use('/api/calendar', calendarRoutes);
 app.use('/api/push', pushRoutes);
 app.use('/api/contacts', contactRoutes);
@@ -198,6 +215,7 @@ app.use('/api/aliases', aliasRoutes);
 app.use('/api/board', boardRoutes);
 app.use('/api/vault', vaultRoutes);
 app.use('/api/attachments', attachmentRoutes);
+app.use('/api/fichiers', fichierRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/pipelines', pipelineRoutes);
@@ -218,6 +236,10 @@ app.use('/api/gestion', gestionRoutes);
 app.use('/api/appareils', appareilRoutes);
 // Relais de dépôt d'une box (étape 3) : AVANT /api/box, dont le routeur exige une session.
 if (depotActif()) app.use('/api/box/relais', relaisBox);
+// Fichiers partagés depuis la box : AVANT /api/box (le lien public se lit sans session).
+app.use('/api/box/fichiers', boxFichiersRoutes);
+// Post-quantique, étape 2 : l'appareil ré-enveloppe ses propres clés en X-Wing (docs/post-quantique.md).
+app.use('/api/cles-pq', clesPqRoutes);
 app.use('/api/box', boxRoutes);
 // Dépôt opaque (box maison, étape 3) : désactivé par défaut, en attente de contre-expertise
 // (recherche ECLIPSE-16). Sans le drapeau, ces adresses n'existent pas.
@@ -232,6 +254,8 @@ app.use('/api/demenagement', demenagementRoutes);
 app.use('/api/templates', templateRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api/federation', federationRoutes);
+// Journal de transparence des clés (C2) : tête, entrées et preuves publiques, cf. routes/transparence.js.
+app.use('/api/transparence', transparenceRoutes);
 
 // Sert le front compilé en production (client/dist)
 const clientDist = join(__dirname, '..', '..', 'client', 'dist');
@@ -257,6 +281,13 @@ if (isMain) {
   // Rétention des transferts volumineux (web-seed) : purge les fichiers expirés
   sweepLargeTransfers();
   setInterval(sweepLargeTransfers, 5 * 60_000);
+
+  // Volumes de stockage : effacements laissés en attente par un disque absent, puis
+  // déplacement vers les disques lents de ce qu'on n'a pas lu depuis longtemps.
+  setInterval(() => { maintenirVolumes().catch((e) => console.error('[volumes]', e.message)); }, 6 * 60 * 60_000).unref();
+
+  // Espace de fichiers : corbeille trop ancienne, envois jamais terminés, comptes effacés.
+  setInterval(() => { try { balayerFichiers(); } catch (e) { console.error('[fichiers]', e.message); } }, 60 * 60_000).unref();
 
   // Journal de synchronisation du courrier : ne garder que le dernier changement par
   // élément. Sans cette compaction, `mail_changes` grossit à chaque lecture, chaque
@@ -286,9 +317,13 @@ if (isMain) {
   demarrerConservation();
   // File d'envoi vers les autres serveurs Comet (no-op sans COMET_DOMAINE)
   demarrerFileFederation();
+  demarrerAvisFichiers();
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`✦ Crymios → http://${HOST}:${PORT}`);
   });
+  suivreServeur(server); // octets reçus et envoyés, pour l'administration (services/trafic.js)
   attachWebSocket(server); // temps réel + signaling P2P sur /ws
+  // Annonce sur le réseau local (_crymios._tcp), seulement si COMET_ANNONCE_LOCALE=1.
+  demarrerAnnonceLocale({ port: PORT, host: HOST });
 }

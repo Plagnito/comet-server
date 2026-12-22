@@ -1,3 +1,4 @@
+import { tr as trd } from './i18n.js';
 // Ce qu'un courrier venu du dehors a le droit de faire, et ce qu'on peut en lire.
 //
 // Rendre le HTML d'un e-mail, c'est mettre à l'écran du contenu écrit par n'importe qui,
@@ -111,8 +112,9 @@ export function phraseImagesBloquees(hotes) {
   const noms = l.slice(0, 3);
   const reste = l.length - noms.length;
   let liste = noms.join(', ');
-  if (reste > 0) liste += ' et ' + reste + ' autre' + (reste > 1 ? 's' : '');
-  return 'Images bloquées : les afficher préviendra ' + liste + ' que vous avez ouvert ce message.';
+  if (reste === 1) liste = trd("{liste} et 1 autre", { liste });
+  else if (reste > 1) liste = trd("{liste} et {reste} autres", { liste, reste });
+  return trd("Images bloquées : les afficher préviendra {liste} que vous avez ouvert ce message.", { liste });
 }
 
 // ── Le document que l'on affiche ─────────────────────────────────────────────

@@ -21,6 +21,7 @@ import {
   nouveauCarnet, essayerInvitation, boitesPour, relever, fermerTout,
   ouvrirSauvegarde, sauvegarder, effacerDeSauvegarde, restaurerSauvegarde, scellerCarnet, ouvrirCarnet,
 } from './invite.js';
+import { tr } from './i18n.js';
 
 const JOUR = 86_400_000;
 /** Un descripteur déjà signé resservit tant qu'il lui reste au moins ce délai (comme depot-app.js). */
@@ -148,7 +149,7 @@ async function signalerAuServeur(moi, actif, { force = false } = {}) {
 
 /** Accepte une invitation (texte collé ou lu dans un QR code). Lève une erreur lisible. */
 export async function accepterInvitation(texte, moi) {
-  if (carnetInvite(moi)) throw new Error('Cet appareil reçoit déjà chez un proche : arrêtez d’abord.');
+  if (carnetInvite(moi)) throw new Error(tr("Cet appareil reçoit déjà chez un proche : arrêtez d’abord."));
   let c = await nouveauCarnet({ texte, moi });
   await essayerInvitation(c);
   // La sauvegarde tout de suite si la box la connaît ; sinon on réessaiera plus tard (la box se
@@ -177,8 +178,8 @@ export async function carnetAuServeur() {
  * sauvegarde. `progres(n)` suit la relecture. Rend `{ restaures, statut }`.
  */
 export async function reprendreInvite(moi, clePrivee, { progres } = {}) {
-  if (carnetInvite(moi)) throw new Error('Cet appareil reçoit déjà chez un proche.');
-  if (!clePrivee) throw new Error('Déverrouillez d’abord votre compte sur cet appareil.');
+  if (carnetInvite(moi)) throw new Error(tr("Cet appareil reçoit déjà chez un proche."));
+  if (!clePrivee) throw new Error(tr("Déverrouillez d’abord votre compte sur cet appareil."));
   const { scelle } = await api.get('/depot/v1/invite/carnet');
   const c = await ouvrirCarnet(scelle, clePrivee, moi);
   localStorage.removeItem(CLE_REMPLACE(moi));
@@ -252,7 +253,7 @@ async function transaction(mode, fn) {
     Promise.resolve(fn(t.objectStore(MAGASIN), (v) => { resultat = v; })).catch(ko);
     t.oncomplete = () => ok(resultat);
     t.onerror = () => ko(t.error);
-    t.onabort = () => ko(t.error || new Error('Écriture annulée.'));
+    t.onabort = () => ko(t.error || new Error(tr("Écriture annulée.")));
   });
 }
 const demande = (req) => new Promise((ok, ko) => { req.onsuccess = () => ok(req.result); req.onerror = () => ko(req.error); });
