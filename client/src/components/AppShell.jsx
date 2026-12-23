@@ -36,7 +36,7 @@ import Projects from '../modules/Projects.jsx';
 import TimeTracking from '../modules/TimeTracking.jsx';
 import { MODULES, MODULE_GROUPS, GESTION_GROUPS, PRESENCE, Avatar } from './shell-meta.jsx';
 import { releverRegulierement } from '../invite-app.js';
-import { tr } from '../i18n.js';
+import { tr, trServeur } from '../i18n.js';
 
 // Réexport pour compatibilité : d'anciens imports pointent encore vers AppShell.
 export { MODULES, PRESENCE, Avatar, initials } from './shell-meta.jsx';
@@ -78,6 +78,7 @@ export default function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [onlineIds, setOnlineIds] = useState(() => new Set());
   const [chatPing, setChatPing] = useState(null);
+  const [agendaPing, setAgendaPing] = useState(0);
   const [disabledModules, setDisabledModules] = useState(() => new Set());
   // Rail déployé par défaut (sauf si l'utilisateur l'a déjà réduit).
   const [railOpen, setRailOpen] = useState(() => { try { const v = localStorage.getItem('comet.rail'); return v === null ? true : v === 'open'; } catch { return true; } });
@@ -292,6 +293,9 @@ export default function AppShell() {
       'presence:init': (m) => setOnlineIds(new Set(m.online)),
       'presence': (m) => setOnlineIds((prev) => { const n = new Set(prev); if (m.online) n.add(m.userId); else n.delete(m.userId); return n; }),
       'rtc:signal': (m) => onSignal(m.from, m.data),
+      // Une invitation d'un autre serveur est arrivée ou a changé ; ou une personne y a répondu.
+      'agenda:invitation': () => setAgendaPing(Date.now()),
+      'agenda:reponse': () => setAgendaPing(Date.now()),
       'chat:new': (m) => setChatPing({ tick: Date.now(), channelId: m.channelId }),
       // Un mail EXTERNE (passerelle IMAP) est un mail comme un autre : il notifiait
       // l'interface sans jamais prévenir l'utilisateur. Corrigé.
@@ -302,7 +306,7 @@ export default function AppShell() {
       'mail:sent': (m) => {
         setReloadKey((k) => k + 1);
         if (m && m.ok === false) {
-          const erreur = m.error ? tr(m.error) : tr("erreur SMTP");
+          const erreur = m.error ? trServeur(m.error) : tr("erreur SMTP");
           const body = m.definitif ? tr("Un e-mail externe n'a pas pu être envoyé : {erreur}", { erreur }) : tr("Un e-mail externe n'a pas pu être envoyé : {erreur}. Plusieurs tentatives ont échoué.", { erreur });
           if ('Notification' in window && Notification.permission === 'granted') {
             try { new Notification(tr("Crymios — envoi échoué"), { body, icon: '/icon-192.png', tag: 'comet-send-fail' }); } catch {}
@@ -328,7 +332,7 @@ export default function AppShell() {
   const inboxUnread = counts.inbox?.unread || 0;
   const current = MODULES.find((m) => m.key === module);
   const showSearch = ['mail', 'contacts', 'directory', 'vault', 'notes', 'fichiers'].includes(module);
-  const moduleProps = { query, setQuery, reloadKey, counts, openCompose, onChanged: loadCounts, onlineIds, chatPing, onOpenChannel: openChannel, onNavigate: navigate };
+  const moduleProps = { query, setQuery, reloadKey, counts, openCompose, onChanged: loadCounts, onlineIds, chatPing, agendaPing, onOpenChannel: openChannel, onNavigate: navigate };
 
   return (
     <div className="app">

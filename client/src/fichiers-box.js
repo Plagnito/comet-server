@@ -9,7 +9,7 @@
 // d'AES-GCM : une box ou un central qui intervertirait, retirerait ou remplacerait un morceau
 // fait échouer le déchiffrement, et la taille finale est vérifiée contre l'en-tête chiffré.
 import { getToken } from './api.js';
-import { tr } from './i18n.js';
+import { tr, trServeur } from './i18n.js';
 
 export const MORCEAU = 1024 * 1024;
 const subtle = globalThis.crypto.subtle;
@@ -29,7 +29,7 @@ async function appel(base, jeton, methode, chemin, corps, brut = false) {
   if (corps !== undefined) headers['Content-Type'] = brut ? 'application/octet-stream' : 'application/json';
   const r = await fetch(`${base}/api/box/fichiers${chemin}`, { method: methode, headers, body: corps === undefined ? undefined : (brut ? corps : JSON.stringify(corps)) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(d.error || tr("Erreur {status}", { status: r.status })), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(trServeur(d.error) || tr("Erreur {status}", { status: r.status })), { status: r.status });
   return d;
 }
 
@@ -83,7 +83,7 @@ const importer = (cle) => subtle.importKey('raw', deB64url(cle), 'AES-GCM', fals
 export async function ouvrirLien({ relais, id, cle }, { base = '' } = {}) {
   const r = await fetch(`${base}/api/box/fichiers/publics/${relais}/${id}`);
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(d.error || tr("Erreur {status}", { status: r.status })), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(trServeur(d.error) || tr("Erreur {status}", { status: r.status })), { status: r.status });
   const k = await importer(cle);
   let entete;
   try {

@@ -12,9 +12,13 @@
 //  • ce qui pointe vers l'organisation ou d'autres comptes de l'ancien serveur (projet,
 //    salle, assignation) est remis à vide : ces données ne partent pas ;
 //  • chaque correspondant de l'ancien serveur devient un correspondant distant, avec ses clés.
+import { randomUUID } from 'node:crypto';
 import { db, colonnesContenu, poidsContenu } from '../db.js';
+import { empreinteAcceptable } from '../auth.js';
+import { validerKdf, verifierEnveloppe } from '../util/kdf.js';
+import { adresseReservee, estMaison } from './address-reservation.js';
 import { AppError } from '../util/errors.js';
-import { adresseDe, correspondant } from '../federation/service.js';
+import { adresseDe, compteLocal, correspondant } from '../federation/service.js';
 import { domaineLocal, decouper } from '../federation/config.js';
 
 export const VERSION_PAQUET = 1;
@@ -29,6 +33,56 @@ const CHAMPS_COMPTE = [
   'conservation_mois', 'conservation_depuis', 'created_at',
 ];
 
+// Ce qui d'un message a un sens ailleurs. Le reste (volume d'archive, envoi programmé, numéro de
+// fédération) désigne quelque chose de l'ANCIEN serveur : recopié, il rendait un message archivé
+// illisible, ou faisait distribuer ici un message « programmé » par un autre serveur (F-6D8DA8).
+const CHAMPS_MESSAGE = [
+  'subject', 'body', 'body_html', 'is_sent', 'is_encrypted', 'ciphertext', 'iv', 'expires_at', 'burn_after_read',
+  'sent_at', 'ai_source', 'ai_label', 'from_email', 'ext_from_name', 'fed_entete',
+];
+const enteteLisible = (v) => { try { return v && JSON.parse(v) ? v : null; } catch { return null; } };
+const garder = (l, champs) => Object.fromEntries(champs.filter((k) => Object.hasOwn(l, k)).map((k) => [k, l[k]]));
+const CODES_SECOURS_MAX = 20;
+
+const refus = (quoi) => new AppError(`Paquet de déménagement refusé : ${quoi}.`, { code: 'paquet_invalide' });
+const LIGNES_MAX = 1_000_000; // la reconstruction occupe le serveur : elle doit finir
+
+// Tailles admises des clés et secrets : refusés au-delà, jamais coupés.
+const CLES_MAX = { public_key: 8000, enc_private_key: 64000, sign_public_key: 200, enc_sign_key: 64000, cert_cle_chiffrement: 8000, totp_secret: 200, away_until: 40, conservation_depuis: 40 };
+/** Le profil, dans les bornes de PATCH /auth/profile : il s'affiche chez les autres. */
+function profilBorne(c, adresse) {
+  const texte = (v, max) => (v == null ? null : String(v).slice(0, max));
+  return {
+    display_name: String(c.display_name ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 80) || adresse,
+    avatar_color: /^#[0-9a-f]{6}$/i.test(c.avatar_color) ? c.avatar_color : '#4f46e5',
+    presence: ['available', 'busy', 'away'].includes(c.presence) ? c.presence : 'available',
+    signature: texte(c.signature, 2000), away_message: texte(c.away_message, 1000), job_title: texte(c.job_title, 100), department: texte(c.department, 100),
+    ...(/^\d{4}-\d{2}-\d{2}[ T\d:.Z]{0,16}$/.test(c.created_at) ? {} : { created_at: new Date().toISOString().slice(0, 19).replace('T', ' ') }),
+  };
+}
+
+/** L'identité vient d'un autre serveur : mêmes exigences que pour un compte créé ici (F-DE272F). */
+function verifierIdentite(c) {
+  for (const [k, max] of Object.entries(CLES_MAX)) if (c[k] != null && (typeof c[k] !== 'string' || c[k].length > max)) throw refus(k);
+  if (!empreinteAcceptable(c.password_hash)) throw refus('empreinte du mot de passe');
+  if (c.recovery_codes != null) {
+    let codes; try { codes = JSON.parse(c.recovery_codes); } catch { codes = null; }
+    if (!Array.isArray(codes) || codes.length > CODES_SECOURS_MAX || !codes.every(empreinteAcceptable)) throw refus('codes de secours');
+  }
+  let kdf = null;
+  if (c.kdf != null) { try { kdf = validerKdf(typeof c.kdf === 'string' ? JSON.parse(c.kdf) : c.kdf); } catch { throw refus('dérivation du mot de passe'); } }
+  verifierEnveloppe(c.enc_private_key, kdf);
+}
+
+/** Une adresse de CE serveur, vue par l'ancien : le compte d'ici, ou une fiche que rien ne confond avec lui. */
+const introuvable = (p, nom) => {
+  const adresse = `${p.local}@introuvable.invalid`;
+  return (db.prepare('SELECT id FROM users WHERE email = ?').get(adresse) || correspondant(adresse, { nom })).id; // jamais renommé
+};
+// Jamais un compte du serveur (l'équipe, le facteur) ni une boîte partagée : ils n'écrivent pas ailleurs.
+const correspondantDici = (p, f) => compteLocal(p.adresse)?.id ?? introuvable(p, f.nom);
+const dici = (adresse) => { const p = decouper(adresse); return !!p && (p.domaine === domaineLocal() || estMaison(p.adresse)); };
+
 // Tables personnelles : [table, colonne du propriétaire].
 const PERSO = [
   ['mail_categories', 'user_id'], ['mail_rules', 'user_id'], ['contacts', 'owner_id'], ['events', 'owner_id'],
@@ -36,7 +90,12 @@ const PERSO = [
   ['vault_entries', 'owner_id'],
 ];
 
-const colonnes = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+const connues = new Map(); const prets = new Map();
+/** Les colonnes d'une table : nom → vrai si elle contient du texte. */
+function colonnes(table) {
+  if (!connues.has(table)) connues.set(table, new Map(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => [c.name, c.type === 'TEXT'])));
+  return connues.get(table);
+}
 const tailleLigne = (l) => Object.values(l).reduce((n, v) => n + (typeof v === 'string' ? v.length : 8), 0);
 
 /** Un correspondant de l'ancien serveur, tel que le nouveau doit le connaître. */
@@ -119,16 +178,27 @@ export function paquetComplet(userId) {
 
 // ── Reconstruction sur le nouveau serveur ───────────────────────────────────
 
+// Une ligne vient d'un autre serveur : chaque valeur doit avoir le type de sa colonne. Un nombre trop
+// grand s'enregistre, mais ne se relit plus : une seule ligne arrêtait alors un balayage pour tous.
+const relisible = (v, texte) => v === null || (texte ? typeof v === 'string' : typeof v === 'number' && Math.abs(v) <= Number.MAX_SAFE_INTEGER);
+const COULEUR = /^[#\w-]{1,40}$/; // jamais « url(…) » : la couleur finit dans un style
+
 function inserer(table, ligne, remplacements = {}) {
   const dispo = colonnes(table);
   const l = { ...ligne, ...remplacements };
   delete l.id;
+  if (l.color != null && !COULEUR.test(l.color)) delete l.color;
   const cols = Object.keys(l).filter((c) => dispo.has(c));
-  return Number(db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => l[c])).lastInsertRowid);
+  for (const c of cols) if (!relisible(l[c], dispo.get(c))) throw refus(`${table}.${c}`);
+  const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`;
+  // Préparer coûte plus cher qu'insérer : une grosse boîte occupait le serveur bien plus longtemps.
+  if (!prets.has(sql)) { if (prets.size > 100) prets.clear(); prets.set(sql, db.prepare(sql)); }
+  return Number(prets.get(sql).run(...cols.map((c) => l[c])).lastInsertRowid);
 }
 
 /**
- * Reconstruit un compte à partir de ses pages, sous `email` (l'adresse choisie ici).
+ * Reconstruit un compte à partir de ses pages (objets, ou réponses brutes `{"page":…}` pour le
+ * courrier : une grosse boîte n'est jamais tenue entière en objets), sous `email` (l'adresse choisie ici).
  * Tout se fait dans UNE transaction : un paquet incomplet ou incohérent ne laisse rien.
  * Rend `{ userId, messages, elements }`.
  */
@@ -137,9 +207,11 @@ export function reconstruire(pages, { email }) {
   if (!entete || entete.version !== VERSION_PAQUET || !entete.compte) throw new AppError('Paquet de déménagement illisible.', { code: 'paquet_invalide' });
   const adresse = String(email || '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+$/.test(adresse)) throw new AppError('Adresse d’arrivée invalide.');
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(adresse)) throw new AppError('Cette adresse est déjà prise sur ce serveur.', { status: 409, code: 'adresse_prise' });
+  // Alias, listes et autre domaine maison compris : l'adresse a pu être prise depuis l'annonce.
+  if (adresseReservee(adresse)) throw new AppError('Cette adresse est déjà prise sur ce serveur.', { status: 409, code: 'adresse_prise' });
   const c = entete.compte;
   if (!c.password_hash || !c.public_key || !c.enc_private_key) throw new AppError('Paquet sans identité de chiffrement.', { code: 'paquet_invalide' });
+  verifierIdentite(c);
 
   db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');
@@ -151,7 +223,7 @@ export function reconstruire(pages, { email }) {
     // passait telle quelle — un serveur quelconque faisait arriver un responsable d'une
     // entreprise d'ici (audit du 30/11/2026, F-E30016).
     const champs = Object.fromEntries(CHAMPS_COMPTE.filter((k) => Object.hasOwn(c, k)).map((k) => [k, c[k]]));
-    const userId = inserer('users', { ...champs, listed: 0 }, { email: adresse, is_admin: 0, is_system: 0, is_box: 0 });
+    const userId = inserer('users', { ...champs, ...profilBorne(c, adresse), listed: 0 }, { email: adresse, is_admin: 0, is_system: 0, is_box: 0 });
 
     // Personnel. Les catégories d'abord : leurs numéros servent aux dossiers « cat:<n> ».
     const p = entete.perso || {};
@@ -171,8 +243,8 @@ export function reconstruire(pages, { email }) {
       for (const l of p[t] || []) inserer(t, l, { owner_id: userId });
     }
     const evt = new Map();
-    for (const l of p.events || []) evt.set(l.id, inserer('events', l, { owner_id: userId, room_id: null, reminder_sent: 0 }));
-    for (const l of p.event_exceptions || []) if (evt.has(l.event_id)) inserer('event_exceptions', l, { event_id: evt.get(l.event_id) });
+    for (const l of p.events || []) evt.set(l.id, inserer('events', l, { owner_id: userId, room_id: null, reminder_sent: 0, reminder_fait: null, uid: null, signature: null, revision: 0, revision_horaires: 0 }));
+    for (const l of p.event_exceptions || []) if (evt.has(l.event_id)) inserer('event_exceptions', l, { event_id: evt.get(l.event_id), signature: null, cles_distantes: null });
     const tache = new Map();
     for (const l of p.tasks || []) tache.set(l.id, inserer('tasks', l, { owner_id: userId, parent_id: null, project_id: null, assignee_id: null }));
     for (const l of p.tasks || []) {
@@ -183,8 +255,16 @@ export function reconstruire(pages, { email }) {
     const gens = new Map([[null, null]]);
     const msg = new Map();
     const reponses = [];
+    const fils = new Map(); // un fil d'ici ne doit pas porter le numéro d'un fil d'ailleurs
+    const fil = (t) => { if (!fils.has(t)) fils.set(t, randomUUID()); return fils.get(t); };
     let elements = 0;
-    for (const page of courrier) {
+    let lignes = 0;
+    const compter = (o) => { for (const v of Object.values(o)) if (Array.isArray(v)) lignes += v.length; if (lignes > LIGNES_MAX) throw refus('trop de lignes'); };
+    compter(p);
+    const locaux = new Map(); // comptes d'ici cités par l'ancien serveur → leur fiche dans le paquet
+    for (const brute of courrier) {
+      const page = Buffer.isBuffer(brute) ? JSON.parse(brute.toString('utf8')).page : brute;
+      compter(page);
       for (const f of page.correspondants || []) {
         if (gens.has(f.ref)) continue;
         if (!f.adresse) { gens.set(f.ref, null); continue; }
@@ -195,6 +275,7 @@ export function reconstruire(pages, { email }) {
         // créé avec ce que l'ancien serveur en disait — c'est sous ces clés que la personne
         // lisait déjà son courrier — et sera revérifié auprès de son serveur au premier envoi.
         const p = decouper(f.adresse);
+        if (p && dici(p.adresse)) { const id = correspondantDici(p, f); gens.set(f.ref, id); locaux.set(id, [p, f.nom]); continue; }
         const connu = p && db.prepare('SELECT id, distant_domaine FROM users WHERE email = ?').get(p.adresse);
         if (connu?.distant_domaine) { gens.set(f.ref, connu.id); continue; }
         gens.set(f.ref, correspondant(f.adresse, { nom: f.nom, cle: f.cle, cleSignature: f.cleSignature || undefined }).id);
@@ -204,9 +285,12 @@ export function reconstruire(pages, { email }) {
       const proprio = page.items?.[0]?.user_id;
       for (const m of page.messages || []) {
         if (msg.has(m.id)) continue;
-        const expediteur = qui(m.sender_id, proprio);
+        let expediteur = qui(m.sender_id, proprio);
+        // Entre serveurs, tout message est chiffré et signé. En clair, rien ne prouve qu'un compte
+        // d'ici l'a écrit : il arrive, mais pas sous son nom.
+        if (!m.is_encrypted && locaux.has(expediteur)) expediteur = introuvable(...locaux.get(expediteur));
         if (expediteur == null) continue; // expéditeur sans adresse connue : rien à rattacher
-        msg.set(m.id, inserer('messages', m, { sender_id: expediteur, in_reply_to: null }));
+        msg.set(m.id, inserer('messages', garder(m, CHAMPS_MESSAGE), { thread_id: fil(m.thread_id ?? `m${m.id}`), fed_entete: enteteLisible(m.fed_entete), from_email: dici(m.from_email) ? null : m.from_email ?? null, sender_id: expediteur, in_reply_to: null }));
         if (m.in_reply_to) reponses.push([m.id, m.in_reply_to]);
       }
       for (const r of page.recipients || []) {
@@ -218,7 +302,7 @@ export function reconstruire(pages, { email }) {
       }
       for (const it of page.items || []) {
         if (!msg.has(it.message_id)) continue;
-        inserer('mail_items', it, { user_id: userId, message_id: msg.get(it.message_id), folder: dossier(it.folder), assigned_to: null });
+        inserer('mail_items', it, { user_id: userId, message_id: msg.get(it.message_id), folder: it.folder === 'scheduled' ? 'drafts' : dossier(it.folder), assigned_to: null }); // programmé là-bas : à renvoyer d'ici
         elements++;
       }
       // Pièces jointes de courrier externe : les métadonnées ; les fichiers viendront avec le
@@ -227,8 +311,9 @@ export function reconstruire(pages, { email }) {
         if (msg.has(pj.message_id)) inserer('mail_attachments', pj, { message_id: msg.get(pj.message_id), etat: 'absente', chemin: null, source_id: null, essais: 0 });
       }
     }
+    const relier = db.prepare('UPDATE messages SET in_reply_to = ? WHERE id = ?');
     for (const [ancien, parent] of reponses) {
-      if (msg.has(parent)) db.prepare('UPDATE messages SET in_reply_to = ? WHERE id = ?').run(msg.get(parent), msg.get(ancien));
+      if (msg.has(parent)) relier.run(msg.get(parent), msg.get(ancien));
     }
     db.exec('COMMIT');
     return { userId, messages: msg.size, elements };

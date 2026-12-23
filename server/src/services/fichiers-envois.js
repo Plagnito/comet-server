@@ -20,8 +20,9 @@ import { pipeline } from 'node:stream/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { db } from '../db.js';
 import {
-  blobPath, reserveTransfer, completeTransfer, releaseTransfer, storageError, UPLOAD_LIMITS,
+  blobPath, reserveTransfer, completeTransfer, releaseTransfer, effacerInacheve, storageError, UPLOAD_LIMITS, limiteCompte, limiteTotale,
 } from './attachment-storage.js';
+import { tailleClaire, acces, auMoins } from './fichiers.js'; // import croisé : seulement appelé, jamais au chargement
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS fichiers_envois (
@@ -41,6 +42,24 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_fichiers_envois_auteur ON fichiers_envois (auteur_id);
 `);
 
+// La version que l'appareil avait sous les yeux en commençant : si une autre l'a remplacée
+// entre-temps, l'envoi est refusé (« conflit ») au lieu de la recouvrir sans un mot.
+// NULL : l'appareil ne l'a pas dit (ancienne application), rien n'est vérifié ; 0 : aucune.
+if (!db.prepare('PRAGMA table_info(fichiers_envois)').all().some((c) => c.name === 'version_base')) {
+  db.exec('ALTER TABLE fichiers_envois ADD COLUMN version_base INTEGER');
+}
+
+// ── Formes acceptées ─────────────────────────────────────────────────────────
+// Des chaînes opaques : le serveur n'en vérifie que la taille et l'alphabet.
+export const opaque = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && /^[A-Za-z0-9+/=:_-]+$/.test(v);
+export function lireChiffrement(brut) {
+  let c;
+  try { c = typeof brut === 'object' ? brut : JSON.parse(String(brut || '')); } catch { return null; }
+  if (!c || c.v !== 1 || !opaque(c.sel, 64) || !Number.isSafeInteger(c.tranche)
+    || c.tranche < 64 * 1024 || c.tranche > 16 * 1024 * 1024) return null;
+  return JSON.stringify({ v: 1, sel: c.sel, tranche: c.tranche });
+}
+
 /** Un paquet ne dépasse pas cette taille (l'appareil en envoie de bien plus petits). */
 export const PAQUET_MAX = 64 * 1024 * 1024;
 /** Une session sans nouvelles depuis ce délai est abandonnée. */
@@ -53,6 +72,8 @@ export const ENVOIS_MAX = (() => {
   const n = Number(process.env.COMET_FICHIERS_ENVOIS_MAX);
   return Number.isSafeInteger(n) && n > 0 ? n : 10;
 })();
+
+const tropDEnvois = () => Object.assign(storageError(429, 'Trop d’envois inachevés : terminez ou abandonnez-en un avant d’en commencer un autre'), { code: 'envois_max' });
 
 const TAG = 16;
 const nouvelId = () => randomBytes(16).toString('base64url');
@@ -77,14 +98,95 @@ export function vueEnvoi(e) {
   };
 }
 
+/** Refuse (409 « conflit ») si la version courante n'est plus `base` (null : ne pas vérifier). */
+export function verifierBase(noeudId, base) {
+  if (base === null || base === undefined) return;
+  const n = db.prepare('SELECT version_id FROM fichiers_noeuds WHERE id = ?').get(noeudId);
+  const actuelle = Number(n?.version_id || 0);
+  if (actuelle === Number(base)) return;
+  const par = db.prepare(`SELECT u.id, u.email, u.display_name, u.distant_domaine FROM fichiers_versions v
+    JOIN users u ON u.id = v.auteur_id WHERE v.id = ?`).get(actuelle) || null;
+  throw Object.assign(storageError(409, 'Ce fichier a été modifié entre-temps'), { code: 'conflit', versionActuelle: actuelle, parUtilisateur: par });
+}
+const lireBase = (v) => {
+  if (v === undefined || v === null) return null;
+  if (!Number.isSafeInteger(v) || v < 0) throw storageError(400, 'Version de départ invalide');
+  return v;
+};
+
+/** La personne a vu le conflit et veut envoyer quand même : l'envoi part de la version qu'elle a vue. */
+export function changerBase(envoi, base) {
+  const v = lireBase(base);
+  db.prepare('UPDATE fichiers_envois SET version_base = ? WHERE id = ?').run(v, envoi.id);
+  return { ...envoi, version_base: v };
+}
+
+/** Les envois inachevés de cette personne pour ce fichier. */
+export const envoisDe = (auteurId, noeudId) => db.prepare('SELECT * FROM fichiers_envois WHERE auteur_id = ? AND noeud_id = ? ORDER BY cree_le').all(auteurId, noeudId);
+
+/** Les envois inachevés de cette personne dans un dossier (ou à la racine, sans). */
+export const envoisDans = (auteurId, dossier = null) => db.prepare(`SELECT e.* FROM fichiers_envois e JOIN fichiers_noeuds n ON n.id = e.noeud_id
+  WHERE e.auteur_id = ? AND n.corbeille_le IS NULL AND n.parent_id IS ? ORDER BY e.cree_le`).all(auteurId, dossier);
+
+/**
+ * Ouvre un envoi à la demande d'un appareil (`b`, non vérifié). `compteId` : le compte dont la
+ * place est prise, s'il n'est pas celui de l'auteur (membre d'un autre serveur).
+ */
+export function demanderEnvoi(noeud, auteurId, b, { compteId = auteurId } = {}) {
+  if (noeud.type !== 'fichier') throw storageError(400, 'Un dossier n’a pas de contenu');
+  const chiffrement = lireChiffrement(b?.chiffrement && typeof b.chiffrement === 'object' ? b.chiffrement : null);
+  const taille = b?.taille;
+  if (!chiffrement || !tailleChiffreePossible(taille, JSON.parse(chiffrement).tranche)) {
+    throw storageError(400, 'Taille ou paramètres de chiffrement invalides');
+  }
+  // L'empreinte (nom, taille, date du fichier d'origine) est scellée par l'appareil : opaque ici.
+  const avecEmpreinte = b.empreinte !== undefined && b.empreinte !== null;
+  if (avecEmpreinte && !(opaque(b.empreinte, 4096) && opaque(b.empreinteIv, 64))) throw storageError(400, 'Empreinte mal formée');
+  const versionBase = lireBase(b.versionBase);
+  verifierBase(noeud.id, versionBase);
+  if (compteId !== auteurId) menagerLaPlace(auteurId, compteId, taille);
+  return ouvrirEnvoi({
+    noeudId: noeud.id, auteurId, compteId, taille, chiffrement, versionBase,
+    empreinte: avecEmpreinte ? b.empreinte : null, empreinteIv: avecEmpreinte ? b.empreinteIv : null,
+  });
+}
+
+// Un envoi réserve sa place dès l'ouverture. Ceux d'un autre serveur, tous ses membres ensemble, n'en
+// retiennent pas plus du quart de ce qui est libre (un seul fichier peut dépasser) : dix envois
+// jamais commencés prendraient sinon tout le serveur.
+function menagerLaPlace(auteurId, compteId, taille) {
+  const retenu = db.prepare(`SELECT COALESCE(SUM(e.taille), 0) AS n FROM fichiers_envois e JOIN users u ON u.id = e.auteur_id
+    WHERE u.distant_domaine = (SELECT distant_domaine FROM users WHERE id = ?)`).get(auteurId).n;
+  if (!retenu) return;
+  const pris = db.prepare('SELECT COALESCE(SUM(size), 0) AS tous, COALESCE(SUM(CASE WHEN sender_id = ? THEN size END), 0) AS siens FROM attachment_storage').get(compteId);
+  const libre = Math.min(limiteTotale().octets - pris.tous, limiteCompte().octets - pris.siens) + retenu;
+  if (retenu + taille > libre / 4) throw tropDEnvois();
+}
+
+const perdu = () => Object.assign(storageError(404, 'Envoi introuvable ou abandonné'), { code: 'envoi_perdu' });
+
+/** Publie la version d'un envoi complet (appelé dans une transaction, par ecrirePaquet). */
+export function publierVersion(noeudId, auteurId) {
+  return (envoi) => {
+    const n = db.prepare('SELECT id FROM fichiers_noeuds WHERE id = ? AND corbeille_le IS NULL').get(noeudId);
+    // Le droit a pu être retiré, ou le fichier sorti du partage, pendant l'écriture du paquet.
+    if (!n || !auMoins(acces(auteurId, noeudId)?.droit, 'ecriture')) throw storageError(404, 'Fichier introuvable');
+    verifierBase(noeudId, envoi.version_base);
+    const v = db.prepare('INSERT INTO fichiers_versions (noeud_id, transfer_id, taille, chiffrement, auteur_id) VALUES (?, ?, ?, ?, ?)')
+      .run(noeudId, envoi.transfer_id, envoi.taille, envoi.chiffrement, auteurId);
+    db.prepare("UPDATE fichiers_noeuds SET version_id = ?, maj_le = datetime('now') WHERE id = ?").run(v.lastInsertRowid, noeudId);
+    return { versionId: Number(v.lastInsertRowid), taille: tailleClaire(envoi.taille, envoi.chiffrement) };
+  };
+}
+
 /** Ouvre une session : la place est réservée tout de suite (413, 429 ou 507 sinon). */
-export function ouvrirEnvoi({ noeudId, auteurId, taille, chiffrement, empreinte = null, empreinteIv = null }) {
+export function ouvrirEnvoi({ noeudId, auteurId, compteId = auteurId, taille, chiffrement, empreinte = null, empreinteIv = null, versionBase = null }) {
   const enAttente = db.prepare('SELECT COUNT(*) AS n FROM fichiers_envois WHERE auteur_id = ?').get(auteurId).n;
   if (enAttente >= ENVOIS_MAX) {
-    throw storageError(429, 'Trop d’envois inachevés : terminez ou abandonnez-en un avant d’en commencer un autre');
+    throw tropDEnvois();
   }
   const transferId = `fic-${randomUUID()}`;
-  reserveTransfer(transferId, auteurId, taille, { reprenable: true });
+  reserveTransfer(transferId, compteId, taille, { reprenable: true });
   let partiel;
   try {
     partiel = `${blobPath(transferId)}.part`;
@@ -95,8 +197,8 @@ export function ouvrirEnvoi({ noeudId, auteurId, taille, chiffrement, empreinte 
   }
   const id = nouvelId();
   try {
-    db.prepare(`INSERT INTO fichiers_envois (id, noeud_id, transfer_id, taille, chiffrement, empreinte, empreinte_iv, auteur_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, noeudId, transferId, taille, chiffrement, empreinte, empreinteIv, auteurId);
+    db.prepare(`INSERT INTO fichiers_envois (id, noeud_id, transfer_id, taille, chiffrement, empreinte, empreinte_iv, auteur_id, version_base)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, noeudId, transferId, taille, chiffrement, empreinte, empreinteIv, auteurId, versionBase);
   } catch (e) {
     try { unlinkSync(partiel); } catch {}
     releaseTransfer(transferId);
@@ -119,6 +221,11 @@ export function abandonnerEnvoi(envoi) {
   return true;
 }
 
+/** Un droit de modification retiré : les envois en cours de cette personne ne tiennent plus de place. */
+export function abandonnerSansDroit(auteurId, peutEcrire) {
+  for (const e of db.prepare('SELECT * FROM fichiers_envois WHERE auteur_id = ?').all(auteurId)) if (!peutEcrire(e.noeud_id)) abandonnerEnvoi(e);
+}
+
 /** Abandonne les sessions des nœuds donnés (effacés pour de bon). */
 export function abandonnerEnvoisDe(noeudIds) {
   if (!noeudIds.length) return 0;
@@ -127,10 +234,17 @@ export function abandonnerEnvoisDe(noeudIds) {
   return envois.length;
 }
 
-/** Ménage : les sessions sans nouvelles depuis JOURS_ENVOI. */
+/** Ménage : les sessions sans nouvelles depuis JOURS_ENVOI, et les places réservées dont la session a disparu. */
 export function balayerEnvois() {
   const vieux = db.prepare('SELECT * FROM fichiers_envois WHERE maj_le <= datetime(\'now\', ?)').all(`-${JOURS_ENVOI} days`);
+  // Un envoi venu d'un autre serveur et jamais commencé ne garde pas sa place une journée.
+  vieux.push(...db.prepare(`SELECT e.* FROM fichiers_envois e JOIN users u ON u.id = e.auteur_id
+    WHERE u.distant_domaine IS NOT NULL AND e.recu = 0 AND e.maj_le <= datetime('now', '-1 hour') AND e.maj_le > datetime('now', ?)`).all(`-${JOURS_ENVOI} days`));
   for (const e of vieux) abandonnerEnvoi(e);
+  const perdus = db.prepare(`SELECT transfer_id AS id FROM attachment_storage s
+    WHERE complete = 0 AND reprenable = 1 AND created_at <= datetime('now', ?)
+      AND NOT EXISTS (SELECT 1 FROM fichiers_envois e WHERE e.transfer_id = s.transfer_id)`).all(`-${JOURS_ENVOI} days`);
+  for (const { id } of perdus) effacerInacheve(id);
   return vieux.length;
 }
 
@@ -174,6 +288,7 @@ export async function ecrirePaquet(req, envoi, debut, publier) {
     await pipeline(compteur, createWriteStream(partiel, { flags: 'r+', start: envoi.recu, flush: true }), { signal: controleur.signal });
     controleur.signal.throwIfAborted();
     if (ecrits !== budget) throw storageError(400, 'Paquet incomplet');
+    if (!lireEnvoi(envoi.id)) throw perdu(); // abandonné, ou droit retiré, pendant l'écriture
     const recu = envoi.recu + ecrits;
     if (recu < envoi.taille) {
       db.prepare("UPDATE fichiers_envois SET recu = ?, maj_le = datetime('now') WHERE id = ?").run(recu, envoi.id);
@@ -200,6 +315,7 @@ export async function ecrirePaquet(req, envoi, debut, publier) {
     try { if (existsSync(partiel)) truncateSync(partiel, envoi.recu); } catch {}
     if (compteur) req.unpipe(compteur);
     req.resume();
+    if (!controleur.signal.aborted && !e.status && !lireEnvoi(envoi.id)) throw perdu();
     throw controleur.signal.aborted ? controleur.signal.reason : e;
   } finally {
     clearTimeout(delai);

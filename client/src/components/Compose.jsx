@@ -12,7 +12,7 @@ import { partagerParLaBox } from '../fichiers-box.js';
 import ChoisirFichierPartage from './ChoisirFichierPartage.jsx';
 import { estMaison } from '../domaines.js';
 import { verifierDestinatairesJournal, teteAPartager, garderAlertes } from '../transparence-client.js';
-import { tr, locale, unite } from '../i18n.js';
+import { tr, locale, unite, trServeur } from '../i18n.js';
 
 const MAX_FILE = 50 * 1024 * 1024; // 50 Mo
 const fmtSize = (n) => (n < 1024 ? `${n} ${unite('o')}` : n < 1048576 ? `${(n / 1024).toFixed(0)} ${unite('Ko')}` : `${(n / 1048576).toFixed(1)} ${unite('Mo')}`);
@@ -303,7 +303,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
                 body: f.file, // le File est streamé depuis le disque (pas de chargement en RAM)
               });
               up = await resp.json().catch(() => null);
-              if (!resp.ok) throw new Error(up?.error || `HTTP ${resp.status}`);
+              if (!resp.ok) throw new Error(trServeur(up?.error) || `HTTP ${resp.status}`);
             } catch (e) {
               throw new Error(tr("Échec de l'envoi de « {name} » (fichier volumineux) : {v2}", { name: f.file.name, v2: e.message || e }));
             }
@@ -337,7 +337,7 @@ export default function Compose({ init = {}, onClose, onSent, onDeferredSend }) 
             });
             if (!fallback.ok) {
               const error = await fallback.json().catch(() => null);
-              throw new Error(error?.error || tr("Échec du dépôt de « {name} » (HTTP {status}).", { name: f.file.name, status: fallback.status }));
+              throw new Error(trServeur(error?.error) || tr("Échec du dépôt de « {name} » (HTTP {status}).", { name: f.file.name, status: fallback.status }));
             }
           }
           attachments.push({ transferId, filename: f.file.name, size: f.file.size, mimetype: f.file.type || 'application/octet-stream', key: f.key });

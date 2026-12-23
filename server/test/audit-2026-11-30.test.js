@@ -61,7 +61,7 @@ describe('F-E30016 / F-B8BB79 — déménagement : le paquet ne choisit ni les d
     const apres = db.prepare('SELECT public_key, display_name FROM users WHERE id = ?').get(bob.id);
     expect(apres.public_key).toBe(vraieCle);
     expect(apres.display_name).toBe('Bob (serveur C)');
-    expect(db.prepare("SELECT sender_id FROM messages WHERE thread_id = 't-audit'").get().sender_id).toBe(bob.id);
+    expect(db.prepare("SELECT m.sender_id FROM messages m JOIN mail_items i ON i.message_id = m.id WHERE i.user_id = ?").get(userId).sender_id).toBe(bob.id);
   });
 });
 

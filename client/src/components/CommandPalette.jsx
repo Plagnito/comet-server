@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { dechiffrerTout, CHAMPS_EVENEMENT, CHAMPS_TACHE } from '../agenda-chiffre.js';
+import { dechiffrerTout, CHAMPS_TACHE } from '../agenda-chiffre.js';
+import { ouvrirAgenda } from '../agenda-distant.js';
 import Icon from './Icon.jsx';
 import { tr } from '../i18n.js';
 
@@ -42,7 +43,7 @@ export default function CommandPalette({ onClose, onNavigate, onCompose }) {
         api.get(`/users?q=${enc}`).then((r) => r.users).catch(() => []),
         api.get('/tasks').then((r) => dechiffrerTout(r.tasks, privateKey, CHAMPS_TACHE)).catch(() => []),
         api.get('/notes').then((r) => r.notes).catch(() => []),
-        api.get('/calendar').then((r) => dechiffrerTout(r.events, privateKey, CHAMPS_EVENEMENT)).catch(() => []),
+        api.get('/calendar').then((r) => ouvrirAgenda(r.events, privateKey)).catch(() => []),
       ]);
       if (cancelled) return;
       const lc = query.toLowerCase();

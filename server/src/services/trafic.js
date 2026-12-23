@@ -74,7 +74,7 @@ export function suivreServeur(server) {
   server.on('connection', (socket) => suivre(socket, 'visiteurs'));
   const minuteur = setInterval(() => {
     releverTout();
-    db.prepare('DELETE FROM trafic_heures WHERE heure < ?').run(cleHeure(Date.now() - JOURS_GARDES * 86_400_000));
+    try { db.prepare('DELETE FROM trafic_heures WHERE heure < ?').run(cleHeure(Date.now() - JOURS_GARDES * 86_400_000)); } catch { /* au prochain relevé */ }
   }, RELEVE_MS);
   minuteur.unref?.();
   server.once('close', () => { clearInterval(minuteur); releverTout(); });

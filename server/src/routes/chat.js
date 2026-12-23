@@ -17,8 +17,11 @@ const senderView = (id) => {
   const u = db.prepare('SELECT id, email, display_name AS displayName, avatar_color AS avatarColor FROM users WHERE id = ?').get(id);
   return u || null;
 };
-const isMember = (channelId, userId) => !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, userId);
-const memberIds = (channelId) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(channelId).map((r) => r.user_id);
+// Un salon d'organisation exige aussi d'en faire encore partie.
+const isMember = (channelId, userId) => !!db.prepare(`SELECT 1 FROM channel_members cm JOIN channels c ON c.id = cm.channel_id JOIN users u ON u.id = cm.user_id
+  WHERE cm.channel_id = ? AND cm.user_id = ? AND (c.org_id IS NULL OR c.org_id IS u.org_id)`).get(channelId, userId);
+const memberIds = (channelId) => db.prepare(`SELECT cm.user_id FROM channel_members cm JOIN channels c ON c.id = cm.channel_id JOIN users u ON u.id = cm.user_id
+  WHERE cm.channel_id = ? AND (c.org_id IS NULL OR c.org_id IS u.org_id)`).all(channelId).map((r) => r.user_id);
 
 // ── Canal « Général » de l'organisation ─────────────────────────────────────
 // Un canal par org, nommé « Général », auquel appartiennent les membres de l'org.
@@ -101,9 +104,10 @@ router.get('/channels', (req, res) => {
   // « Général » est épinglé en tête : c'est le canal d'accueil de l'équipe.
   const rows = db.prepare(`
     SELECT c.id, c.name, c.description, c.is_dm AS isDm, c.kind, cm.enc_key AS encKey,
-           (SELECT COUNT(*) FROM channel_members x WHERE x.channel_id = c.id) AS members,
+           (SELECT COUNT(*) FROM channel_members x JOIN users ux ON ux.id = x.user_id WHERE x.channel_id = c.id AND (c.org_id IS NULL OR c.org_id IS ux.org_id)) AS members,
            (SELECT MAX(m.created_at) FROM chat_messages m WHERE m.channel_id = c.id) AS lastAt
-    FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
+    FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? JOIN users moi ON moi.id = cm.user_id
+    WHERE c.org_id IS NULL OR c.org_id IS moi.org_id
     ORDER BY (c.kind = 'general') DESC, (lastAt IS NULL), lastAt DESC, c.id DESC
   `).all(req.user.id);
   // Pour un DM, on affiche l'interlocuteur (et non le nom figé du canal).

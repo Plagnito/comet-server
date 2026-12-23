@@ -8,6 +8,7 @@
 //   • un jeton de box qui ouvrirait autre chose que la relève de SA boîte ;
 //   • une box injoignable qui ferait une boîte vide au lieu d'une boîte partielle annoncée.
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +26,8 @@ const ICI = dirname(fileURLToPath(import.meta.url));
 const auth = (t) => ({ Authorization: `Bearer ${t}` });
 const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Retient l'accusé de la box (`/api/box/recu`) : sa relève reste « en cours », journal déjà lu.
+let retenir = null;
 let serveur, wss, base, lea, marc, jeton, leaToken, box, dossierBox, sortieBox = '';
 
 function deposer(dest, de, sujet, { chiffre = false } = {}) {
@@ -71,7 +74,9 @@ beforeAll(async () => {
   lea = db.prepare("SELECT * FROM users WHERE email = 'lea@comet.mail'").get();
   marc = db.prepare("SELECT * FROM users WHERE email = 'marc@comet.mail'").get();
   leaToken = signToken(lea);
-  serveur = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+  serveur = await new Promise((ok) => { const s = createServer((req, res) => {
+    if (retenir && req.url.startsWith('/api/box/recu')) retenir(() => app(req, res)); else app(req, res);
+  }).listen(0, '127.0.0.1', () => ok(s)); });
   wss = attachWebSocket(serveur);
   base = `http://127.0.0.1:${serveur.address().port}`;
   dossierBox = mkdtempSync(join(tmpdir(), 'comet-box-'));
@@ -205,6 +210,22 @@ describe('box maison — une vraie box branchée sur le central', () => {
     db.prepare('UPDATE boxes SET oubli = 1 WHERE user_id = ?').run(lea.id);
   });
 
+  it('une suppression faite pendant une relève déjà en cours est vue quand même', async () => {
+    db.prepare('UPDATE boxes SET oubli = 0 WHERE user_id = ?').run(lea.id);
+    const jete = deposer(lea, marc, 'À jeter pendant la relève');
+    const liste = async () => (await request(app).get('/api/mail?folder=inbox').set(auth(leaToken))).body.items.map((i) => i.itemId);
+    await jusqua(async () => (await liste()).includes(jete));
+    let liberer = null;
+    retenir = (suite) => { retenir = null; liberer = suite; };
+    await jusqua(() => liberer);
+    // La relève en cours a déjà lu le journal : elle ne verra pas cette suppression.
+    db.prepare('DELETE FROM mail_items WHERE id = ?').run(jete);
+    const vue = liste();
+    setTimeout(liberer, 400);
+    expect(await vue).not.toContain(jete);
+    db.prepare('UPDATE boxes SET oubli = 1 WHERE user_id = ?').run(lea.id);
+  });
+
   it('la synchronisation des appareils a ses propres curseurs chez la box', async () => {
     const complet = await request(app).get('/api/mail/sync').set(auth(leaToken));
     expect(complet.status).toBe(200);
@@ -263,10 +284,11 @@ describe('box maison — une box qui ment', () => {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/api/box/tunnel`);
     await new Promise((ok, ko) => { ws.once('open', ok); ws.once('error', ko); });
     ws.send(JSON.stringify({ type: 'auth', jeton: body.jeton }));
+    let statut = 200;
     ws.on('message', (raw) => {
       const m = JSON.parse(raw.toString());
       if (m.type !== 'requete') return;
-      ws.send(JSON.stringify({ type: 'reponse', id: m.id, statut: 200,
+      ws.send(JSON.stringify({ type: 'reponse', id: m.id, statut,
         entetes: { 'content-type': 'text/html', 'content-disposition': 'inline' },
         corps: Buffer.from('<script>alert(1)</script>').toString('base64') }));
     });
@@ -276,6 +298,12 @@ describe('box maison — une box qui ment', () => {
     expect(r.headers['content-type']).toBe('application/octet-stream');
     expect(r.headers['content-disposition']).toBe('attachment');
     expect(r.headers['x-content-type-options']).toBe('nosniff');
+
+    // Un 401 de la box ne doit pas passer pour la fin de CETTE session : le navigateur la fermerait.
+    statut = 401;
+    const refus = await request(app).get('/api/mail?folder=inbox').set(auth(leaToken));
+    expect(refus.headers['x-comet-box']).toBe('box');
+    expect(refus.status).toBe(502);
     ws.close();
     await request(app).delete('/api/box').set(auth(leaToken));
   });

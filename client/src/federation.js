@@ -23,7 +23,12 @@ export async function verifierDestinatairesFederes(destinataires) {
   const serveurs = lire(CLE_SERVEURS);
   for (const r of destinataires) {
     const f = r.federe;
-    const { domaine } = f;
+    const domaine = String(f.domaine || '').toLowerCase(); // sous une autre casse, un serveur connu passerait pour un premier contact
+    // Le domaine annoncé doit être celui de l'adresse : sinon un serveur quelconque pourrait attester
+    // une clé à lui pour l'adresse d'un autre.
+    if (!domaine || !String(r.email || '').toLowerCase().endsWith(`@${domaine}`)) {
+      erreurs.push(tr("{email} : attestation de clé incomplète.", { email: r.email })); continue;
+    }
     const cleServeur = f.serveur?.cle;
     if (!cleServeur || !f.enregistrement || f.enregistrement.cle !== r.publicKey || f.enregistrement.adresse !== r.email) {
       erreurs.push(tr("{email} : attestation de clé incomplète.", { email: r.email })); continue;

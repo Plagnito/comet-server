@@ -13,18 +13,23 @@ import rateLimit from 'express-rate-limit';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { federationActive, mode, LIMITES, DOMAINE_VALIDE } from '../federation/config.js';
-import { ErreurFederation, verifierRequete, documentPublic, pair, oublierCaches } from '../federation/pairs.js';
+import { ErreurFederation, verifierRequete, verifierAvantCorps, documentPublic, pair, oublierCaches } from '../federation/pairs.js';
 import { servirCles, recevoirLivraison, etatPour } from '../federation/service.js';
 import { recevoirAnnonce, recevoirPret, servirPage, terminerDepart } from '../federation/demenagement.js';
 import { tournerIdentite } from '../federation/identite.js';
 import {
   servirElements, servirDossier, servirContenu, quitter, recevoirPartage, recevoirRetrait,
 } from '../federation/fichiers.js';
+import {
+  servirRenommer, servirVersions, servirRestaurer, servirEnvois, servirOuvrirEnvoi, servirEnvoi, servirAbandon, servirPaquet, aRecevoir, attendUnPaquet, lireCorps,
+  servirCreer, servirJeter, servirRetirerVide, servirEnvoisDossier,
+} from '../federation/fichiers-ecriture.js';
+import { recevoirInvitation, recevoirAnnulation, recevoirReponse } from '../federation/agenda.js';
 import { empreinte } from '../federation/signature.js';
 import { domaineLocal } from '../federation/config.js';
 
 const repondreErreur = (res, e) => {
-  if (e instanceof ErreurFederation) return res.status(e.statut).json({ error: e.message, code: e.code });
+  if (e instanceof ErreurFederation) return res.status(e.statut).json({ error: e.message, code: e.code, recu: e.recu, versionActuelle: e.versionActuelle, par: e.par });
   if (e && e.type === 'entity.too.large') return res.status(413).json({ error: 'Livraison trop volumineuse.', code: 'taille' });
   console.error('[federation]', e);
   return res.status(500).json({ error: 'Erreur interne de fédération.', code: 'interne' });
@@ -48,21 +53,34 @@ export const entreServeurs = Router();
 
 // Premier rempart, avant toute vérification cryptographique : par adresse IP.
 entreServeurs.use(rateLimit({
-  windowMs: 60_000, max: 300, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60_000, max: 700, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Trop de requêtes.', code: 'debit' },
 }));
 entreServeurs.use((req, res, next) => {
   if (!federationActive() || mode() === 'fermee') return res.status(404).json({ error: 'Fédération inactive sur ce serveur.', code: 'inactive' });
   next();
 });
+// Un paquet de fichier dépasse le corps admis partout ailleurs : signature contrôlée AVANT de le lire.
+entreServeurs.post('/fichiers/paquet', async (req, res) => {
+  try {
+    const { emetteur, corpsConforme } = await verifierAvantCorps({ methode: req.method, chemin: '/v1/fichiers/paquet', entetes: req.headers });
+    if (!attendUnPaquet(emetteur)) throw new ErreurFederation('Envoi introuvable ou abandonné.', 'envoi_perdu', 404);
+    res.json(await aRecevoir(emetteur, async () => {
+      const corps = await lireCorps(req, res);
+      corpsConforme(corps);
+      return servirPaquet(emetteur, corps);
+    }, () => new ErreurFederation('Beaucoup d’envois passent en ce moment : le vôtre va reprendre.', 'debit', 429)));
+  } catch (e) { req.resume(); repondreErreur(res, e); }
+});
 entreServeurs.use(express.raw({ type: () => true, limit: LIMITES.corpsMax }));
 
-const signe = (chemin, traiter) => async (req, res) => {
+const signe = (chemin, traiter, seau) => async (req, res) => {
   try {
     const corps = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    const emetteur = await verifierRequete({ methode: req.method, chemin, entetes: req.headers, corps });
+    const emetteur = await verifierRequete({ methode: req.method, chemin, entetes: req.headers, corps, seau });
     let objet;
     try { objet = JSON.parse(corps.toString('utf8')); } catch { throw new ErreurFederation('JSON invalide.', 'requete'); }
+    if (!objet || typeof objet !== 'object' || Array.isArray(objet)) throw new ErreurFederation('Demande invalide.', 'requete');
     res.json(await traiter(emetteur, objet));
   } catch (e) { repondreErreur(res, e); }
 };
@@ -77,19 +95,31 @@ entreServeurs.post('/demenagement/termine', signe('/v1/demenagement/termine', (e
 // Fichiers partagés avec un membre d'un autre serveur (docs/stockage-et-fichiers.md, L8).
 entreServeurs.post('/fichiers/partage', signe('/v1/fichiers/partage', (emetteur, o) => recevoirPartage(emetteur, o)));
 entreServeurs.post('/fichiers/retrait', signe('/v1/fichiers/retrait', (emetteur, o) => recevoirRetrait(emetteur, o)));
-entreServeurs.post('/fichiers/elements', signe('/v1/fichiers/elements', (emetteur, o) => servirElements(emetteur, o)));
-entreServeurs.post('/fichiers/dossier', signe('/v1/fichiers/dossier', (emetteur, o) => servirDossier(emetteur, o)));
+entreServeurs.post('/fichiers/elements', signe('/v1/fichiers/elements', (emetteur, o) => servirElements(emetteur, o), 'lectures'));
+entreServeurs.post('/fichiers/dossier', signe('/v1/fichiers/dossier', (emetteur, o) => servirDossier(emetteur, o), 'lectures'));
 entreServeurs.post('/fichiers/quitter', signe('/v1/fichiers/quitter', (emetteur, o) => quitter(emetteur, o)));
+// Modifier un fichier partagé, si son propriétaire l'a permis (L9 à L11).
+for (const [chemin, traiter] of Object.entries({
+  creer: servirCreer, jeter: servirJeter, 'retirer-vide': servirRetirerVide, 'envois-dossier': servirEnvoisDossier, renommer: servirRenommer, versions: servirVersions, restaurer: servirRestaurer, envois: servirEnvois,
+  'envoi/ouvrir': servirOuvrirEnvoi, 'envoi/etat': servirEnvoi, 'envoi/abandonner': servirAbandon,
+})) entreServeurs.post(`/fichiers/${chemin}`, signe(`/v1/fichiers/${chemin}`, traiter, 'modifications'));
+// Invitations à un événement (docs/agenda-entre-serveurs.md).
+for (const [chemin, traiter] of Object.entries({ invitation: recevoirInvitation, annulation: recevoirAnnulation, reponse: recevoirReponse })) {
+  entreServeurs.post(`/agenda/${chemin}`, signe(`/v1/agenda/${chemin}`, traiter, 'agenda'));
+}
 // Le contenu part en flux, pas en JSON : même contrôle de signature, réponse écrite à part.
 entreServeurs.post('/fichiers/contenu', async (req, res) => {
   try {
     const corps = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    const emetteur = await verifierRequete({ methode: req.method, chemin: '/v1/fichiers/contenu', entetes: req.headers, corps });
+    const emetteur = await verifierRequete({ methode: req.method, chemin: '/v1/fichiers/contenu', entetes: req.headers, corps, seau: 'lectures' });
     let objet;
     try { objet = JSON.parse(corps.toString('utf8')); } catch { throw new ErreurFederation('JSON invalide.', 'requete'); }
     servirContenu(emetteur, objet, req, res);
   } catch (e) { repondreErreur(res, e); }
 });
+// Un chemin que ce serveur ne connaît pas (un serveur plus récent nous parle) : le dire, sans
+// laisser la requête atteindre les routes à session, qui répondraient « non connecté ».
+entreServeurs.use((req, res) => res.status(404).json({ error: 'Demande inconnue de ce serveur.', code: 'inconnue' }));
 entreServeurs.use((err, req, res, next) => repondreErreur(res, err)); // eslint-disable-line no-unused-vars
 
 // ── Pour l'interface ────────────────────────────────────────────────────────

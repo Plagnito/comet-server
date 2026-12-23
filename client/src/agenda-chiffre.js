@@ -19,14 +19,14 @@ export const CHAMPS_EVENEMENT = ['title', 'description', 'location'];
 export const CHAMPS_TACHE = ['title', 'notes'];
 const minuscule = (e) => String(e || '').trim().toLowerCase();
 
-/** Clés publiques des autres lecteurs, par adresse (celles que le serveur connaît). */
+/** Clés publiques des autres lecteurs de CE serveur, par adresse. */
 async function clesPubliques(emails) {
   const uniques = [...new Set(emails.map(minuscule).filter(Boolean))];
   if (!uniques.length) return {};
   const r = await api.get(`/users/recipients?emails=${encodeURIComponent(uniques.join(','))}`);
   await noterClesPQ(r.recipients); // clés X-Wing certifiées : enveloppées en post-quantique
   const out = {};
-  for (const d of r.recipients || []) if (d.publicKey) out[minuscule(d.email)] = d.publicKey;
+  for (const d of r.recipients || []) if (d.publicKey && !d.federe) out[minuscule(d.email)] = d.publicKey;
   return out;
 }
 
@@ -34,16 +34,21 @@ async function clesPubliques(emails) {
  * Scelle un contenu pour soi (`moi` : { email, publicKey }) et pour d'autres adresses.
  * Rend l'enveloppe à envoyer en `chiffre`, et les adresses qui n'ont pas pu la recevoir
  * (pas de compte ici, ou pas encore de clé) : elles verront « contenu chiffré ».
+ * `cles` : clés publiques déjà obtenues, par adresse (sinon demandées au serveur).
+ * `distants` : personnes d'autres serveurs, clé déjà contrôlée (agenda-distant.js, preparerInvites).
+ * La leur est rendue à part ([{ email, cle }]) : le serveur la transmet, il ne la garde pas ici.
  */
-export async function sceller(contenu, { moi, autres = [] }) {
+export async function sceller(contenu, { moi, autres = [], cles: connues = null, distants = [] }) {
   if (!moi?.email || !moi?.publicKey) throw new Error(tr("Votre clé de chiffrement n’est pas disponible : rechargez la page."));
   const cle = randomChannelKey();
   const { ciphertext, iv } = await encryptWithKeyB64(contenu, cle);
   const cles = { [minuscule(moi.email)]: await wrapKeyFor(cle, moi.publicKey) };
-  const pk = await clesPubliques(autres.filter((e) => minuscule(e) !== minuscule(moi.email)));
-  for (const [email, pub] of Object.entries(pk)) cles[email] = await wrapKeyFor(cle, pub);
+  const pk = connues || await clesPubliques(autres.filter((e) => minuscule(e) !== minuscule(moi.email)));
+  for (const [email, pub] of Object.entries(pk)) if (email !== minuscule(moi.email)) cles[email] = await wrapKeyFor(cle, pub);
   const sansCle = autres.map(minuscule).filter((e) => e && e !== minuscule(moi.email) && !cles[e]);
-  return { chiffre: { v: 1, ct: ciphertext, iv, cles }, sansCle };
+  const enveloppes = [];
+  for (const d of distants) enveloppes.push({ email: d.email, cle: await wrapKeyFor(cle, d.publicKey) });
+  return { chiffre: { v: 1, ct: ciphertext, iv, cles }, sansCle, distants: enveloppes };
 }
 
 /** Ouvre une enveloppe rendue par le serveur ({ ct, iv, cle }). */

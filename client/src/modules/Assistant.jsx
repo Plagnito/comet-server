@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import Icon from '../components/Icon.jsx';
-import { tr } from '../i18n.js';
+import { tr, trServeur } from '../i18n.js';
 
 const inFlight = (j) => j.status === 'pending' || j.status === 'claimed';
 
@@ -96,7 +96,7 @@ export default function Assistant() {
             <div className="chat-msg"><div className="bubble">
               <div className="txt" style={{ whiteSpace: 'pre-wrap' }}>
                 {j.status === 'done' ? j.answer
-                  : j.status === 'error' ? <span style={{ color: 'var(--danger)' }}>⚠ {j.error || tr("Échec")}</span>
+                  : j.status === 'error' ? <span style={{ color: 'var(--danger)' }}>⚠ {trServeur(j.error) || tr("Échec")}</span>
                   : <span className="meta" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>{tr("L'assistant réfléchit…")} <span className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} /></span>}
               </div>
             </div></div>

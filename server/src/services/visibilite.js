@@ -11,7 +11,9 @@
 import { db } from '../db.js';
 
 // La personne `t` a participé au canal `c` (créé, ou au moins un message envoyé).
-const PARTICIPE = (c, t) => `(${c}.created_by = ${t} OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.channel_id = ${c}.id AND m.sender_id = ${t}))`;
+// Un salon d'organisation n'y compte pas : ses membres actuels se voient déjà par l'organisation, et
+// celui qui l'a quittée ne doit plus être vu pour y avoir écrit un jour.
+const PARTICIPE = (c, t) => `${c}.org_id IS NULL AND (${c}.created_by = ${t} OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.channel_id = ${c}.id AND m.sender_id = ${t}))`;
 
 const memeOrg = (a, b) => `(${a}.org_id IS NOT NULL AND ${a}.org_id = ${b}.org_id)`;
 

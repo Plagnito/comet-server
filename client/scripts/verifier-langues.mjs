@@ -33,10 +33,50 @@ for (const f of tous(SRC)) {
   for (const m of s.matchAll(APPEL)) cles.push(JSON.parse(m[1]));
   if (cles.length) parFichier.set(relative(SRC, f).replace(/\\/g, '/'), cles);
 }
-// Messages d'erreur du serveur : api.js les passe à tr() avant de les afficher. Seuls les
-// messages FIXES (`error: '…'`) ont une clé ; un message assemblé reste en français.
-const ERREUR = /\berror:\s*(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*[,}\n]/g;
-const deChaine = (s) => s.replace(/\\(['"\\])/g, '$1').replace(/\\n/g, '\n');
+// Messages d'erreur du serveur : le client les passe à trServeur() avant de les afficher. Deux
+// écritures : `error: …` dans une réponse, et le premier texte d'une erreur levée puis rendue.
+// Un message ASSEMBLÉ (`Le serveur ${domaine} ne répond pas`) a pour clé le même texte où chaque
+// partie variable devient {1}, {2}… : trServeur() le reconnaît à ses parties fixes.
+const LEVEE = /\b(?:storageError\(\s*\d+\s*,|new (?:AppError|ErreurDistante|ErreurFederation|ErreurReseau|RefusDepot)\((?:\s*\d+\s*,)?|new Error\()\s*(?=['"`])/g;
+// Jamais montrés à une personne : démarrage, protocole local, formats internes.
+const INTERNES = /(?:^|\/)(?:config|db|annonce-locale|torrent|bencode|courrier-lent|updater)\.js$/;
+const deChaine = (s) => s.replace(/\\(['"`\\])/g, '$1').replace(/\\n/g, '\n');
+/** Le texte littéral qui commence en `i` (sur son délimiteur), en clé de traduction, et sa fin. */
+function litteral(s, i) {
+  const q = s[i];
+  let cle = ''; let n = 0;
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[j] === '\\') { cle += s[j] + s[j + 1]; j++; continue; }
+    // `'Connexion impossible : ' + cause` : la suite est variable, comme dans un modèle.
+    if (s[j] === q) return { cle: deChaine(cle) + (/^\s*\+/.test(s.slice(j + 1, j + 40)) ? `{${++n}}` : ''), fin: j + 1 };
+    if (s[j] === '\n' && q !== '`') return null;
+    if (q === '`' && s[j] === '$' && s[j + 1] === '{') {
+      let p = 1; j += 2;
+      for (; j < s.length && p; j++) p += s[j] === '{' ? 1 : s[j] === '}' ? -1 : 0;
+      j--; cle += `{${++n}}`; continue;
+    }
+    cle += s[j];
+  }
+  return null;
+}
+/** Une phrase, pas un code ni un fragment : une majuscule, un espace, des mots hors variables. */
+const phrase = (c) => /^[A-ZÀ-Þ«]/.test(c) && /\s/.test(c) && /[A-Za-zÀ-ÿ]{3}/.test(c.replace(/\{\d+\}/g, ''));
+function messagesServeur(s) {
+  const trouves = [];
+  for (const m of s.matchAll(LEVEE)) { const l = litteral(s, m.index + m[0].length); if (l && phrase(l.cle)) trouves.push(l.cle); }
+  // `error:` : tous les textes de l'expression, jusqu'à la fin de la ligne (`a ? 'x' : 'y'`).
+  for (const m of s.matchAll(/\berror:\s*/g)) {
+    let i = m.index + m[0].length; const direct = i;
+    while (i < s.length && s[i] !== '\n' && s[i] !== '}') {
+      if (!/['"`]/.test(s[i])) { i++; continue; }
+      const l = litteral(s, i);
+      if (!l) break;
+      if (phrase(l.cle) || (i === direct && !/\{\d+\}/.test(l.cle) && !/^[a-z]+(?:_[a-z]+)+$/.test(l.cle) && /[A-Za-zÀ-ÿ]{2}/.test(l.cle))) trouves.push(l.cle);
+      i = l.fin;
+    }
+  }
+  return trouves;
+}
 const clesServeur = [];
 for (const f of (function tous2(d) {
   return readdirSync(d).flatMap((n) => {
@@ -45,10 +85,7 @@ for (const f of (function tous2(d) {
     return statSync(p).isDirectory() ? tous2(p) : /\.m?js$/.test(n) ? [p] : [];
   });
 })(join(ici, '..', '..', 'server', 'src'))) {
-  for (const m of readFileSync(f, 'utf8').matchAll(ERREUR)) {
-    const cle = deChaine(m[2]);
-    if (/[A-Za-zÀ-ÿ]{2}/.test(cle)) clesServeur.push(cle);
-  }
+  if (!INTERNES.test(f.replace(/\\/g, '/'))) clesServeur.push(...messagesServeur(readFileSync(f, 'utf8')));
 }
 if (clesServeur.length) parFichier.set('(serveur) messages d’erreur', [...new Set(clesServeur)]);
 const utilisees = new Set([...parFichier.values()].flat());

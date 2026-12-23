@@ -79,7 +79,8 @@ describe('relever', () => {
     expect((await boite()).map((m) => m.subject).sort()).toEqual(['deux', 'trois', 'un']);
     const [dossier] = readdirSync(path.join(racine, 'Courrier-local'));
     for (const f of readdirSync(path.join(racine, 'Courrier-local', dossier))) {
-      expect(readFileSync(path.join(racine, 'Courrier-local', dossier, f), 'utf8')).not.toMatch(/zoe|acme|Bonjour/);
+      // « @ » n'existe pas en base64 : trois lettres seules y sortent parfois par hasard.
+      expect(readFileSync(path.join(racine, 'Courrier-local', dossier, f), 'utf8')).not.toMatch(/zoe@|@acme|Bonjour/);
     }
   });
 

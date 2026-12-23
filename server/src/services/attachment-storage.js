@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, statSync, existsSync, unlinkSync } from 'node:fs';
 import { db, dbPath } from '../db.js';
 import { creerVolumes, volumeIndisponible } from './volumes.js';
 import { creerCourrierLent } from './courrier-lent.js';
@@ -166,6 +166,10 @@ for (const entry of readdirSync(BLOB_DIR, { withFileTypes: true })) {
     .run(id, owner ?? null, statSync(join(BLOB_DIR, entry.name)).size);
 }
 
+// Les téléversements d'un seul tenant que CE processus est en train de recevoir.
+const vivants = new Set();
+const MARGE_MORT = 10 * 60_000;
+
 export function reserveTransfer(id, senderId, size, { reprenable = false } = {}) {
   if (!validTransferId(id)) throw storageError(400, 'Identifiant de transfert invalide'); // avant tout accès disque
   if (!Number.isSafeInteger(size) || size <= 0) throw storageError(400, 'Taille invalide');
@@ -215,6 +219,7 @@ export function reserveTransfer(id, senderId, size, { reprenable = false } = {})
     db.prepare('INSERT INTO attachment_storage (transfer_id, sender_id, size, reprenable) VALUES (?, ?, ?, ?)').run(id, senderId, size, reprenable ? 1 : 0);
     if (cible.id !== 'principal') volumes.assigner(id, cible.id);
     db.exec('COMMIT');
+    if (!reprenable) vivants.add(id);
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
@@ -222,9 +227,11 @@ export function reserveTransfer(id, senderId, size, { reprenable = false } = {})
 }
 
 export function completeTransfer(id, size) {
+  vivants.delete(id);
   db.prepare('UPDATE attachment_storage SET size = ?, complete = 1 WHERE transfer_id = ?').run(size, id);
 }
 export function releaseTransfer(id) {
+  vivants.delete(id);
   let chemins;
   try { chemins = [blobPath(id), `${blobPath(id)}.part`, torrentPath(id)]; } catch (error) {
     // Disque absent : effacer quand il reviendra ; d'ici là le quota reste consommé.
@@ -238,6 +245,33 @@ export function releaseTransfer(id) {
   db.prepare('DELETE FROM attachment_storage WHERE transfer_id = ? AND complete = 0').run(id);
   db.prepare('UPDATE attachment_storage SET size = 0 WHERE transfer_id = ? AND complete = 1').run(id);
   volumes.oublier(id);
+}
+
+/** Efface les fichiers d'un transfert JAMAIS publié, puis rend sa place. */
+export function effacerInacheve(id) {
+  try {
+    for (const chemin of [`${blobPath(id)}.part`, blobPath(id), torrentPath(id)]) {
+      try { unlinkSync(chemin); } catch (e) { if (e.code !== 'ENOENT') console.error('[volumes] envoi interrompu', id, e.message); }
+    }
+  } catch (e) { if (e.code !== 'volume_indisponible') throw e; } // disque absent : releaseTransfer s'en souvient
+  releaseTransfer(id);
+}
+
+/**
+ * Un arrêt du serveur en plein téléversement laisse sa réservation : sans ce ménage, la place
+ * resterait prise et l'envoi compterait à jamais parmi ceux « en cours » du compte. La publication
+ * et `complete = 1` s'écrivent dans la même transaction : une ligne à 0 n'a donc jamais été
+ * publiée. L'âge protège les envois d'un autre processus sur la même base, qui expirent d'eux-mêmes.
+ */
+export function libererTransfertsMorts() {
+  const secondes = Math.ceil((UPLOAD_LIMITS.timeout + MARGE_MORT) / 1000);
+  const morts = db.prepare(`SELECT transfer_id AS id FROM attachment_storage s
+    WHERE complete = 0 AND reprenable = 0 AND created_at <= datetime('now', ?)
+      AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.transfer_id = s.transfer_id)
+      AND NOT EXISTS (SELECT 1 FROM large_transfers l WHERE l.transfer_id = s.transfer_id)`)
+    .all(`-${secondes} seconds`).filter(({ id }) => !vivants.has(id));
+  for (const { id } of morts) effacerInacheve(id);
+  return morts.length;
 }
 
 // Tâche de fond : effacements en attente sur les volumes revenus, puis déplacement vers

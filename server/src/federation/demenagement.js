@@ -16,6 +16,7 @@ import { db } from '../db.js';
 import { AppError } from '../util/errors.js';
 import { INSCRIPTION_OUVERTE } from '../config.js';
 import { adresseNouvelle, adresseReservee, variantes } from '../services/address-reservation.js';
+import { limiteOctets } from '../services/quota.js';
 import { pageDuPaquet, reconstruire } from '../services/demenagement.js';
 import { domaineLocal, decouper, DOMAINE_VALIDE } from './config.js';
 import { adresseDe } from './service.js';
@@ -55,6 +56,10 @@ db.exec(`
 
 const PAGE_REPONSE_MAX = 12 * 1024 * 1024;
 const PAGE_DELAI = 60_000;
+// Ce que toutes les arrivées en cours tiennent en mémoire : une boîte pleine, et son emballage. Sans
+// borne, un serveur hostile servait des pages jusqu'à épuiser la mémoire de celui-ci.
+const arriveesMax = () => (limiteOctets() || 1024 ** 3) * 1.5;
+let octetsEnCours = 0;
 
 /** Ce que l'appareil signe avec l'identité de la personne : le départ voulu, et vers où. */
 export const texteRedirection = ({ id, de, vers }) => ['comet-demenagement-v1', id, String(de).toLowerCase(), String(vers).toLowerCase()].join('\n');
@@ -172,8 +177,8 @@ export function terminerDepart(emetteur, o) {
       ['mail_categories', 'user_id'], ['mail_rules', 'user_id'], ['sessions', 'user_id']]) {
       db.prepare(`DELETE FROM ${t} WHERE ${c} = ?`).run(u.id);
     }
-    for (const t of ['passkeys', 'passkey_challenges', 'appareils']) {
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(u.id);
+    for (const t of ['passkeys', 'passkey_challenges', 'appareils', 'agenda_invitations']) {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)) db.prepare(`DELETE FROM ${t} WHERE ${t === 'agenda_invitations' ? 'membre_id' : 'user_id'} = ?`).run(u.id);
     }
     const ancienne = u.email;
     if (cible === u.id) {
@@ -224,7 +229,8 @@ export function recevoirAnnonce(emetteur, o) {
   if (![o.id, o.jeton].every((x) => chaine(x, 200)) || !chaine(o.cle, 2000) || !chaine(o.cleSignature, 200)) throw new ErreurFederation('Annonce incomplète.', 'requete');
   const email = adresseNouvelle(vers.local);
   if (adresseReservee(email)) throw new ErreurFederation(`Le nom « ${vers.local} » est déjà pris sur ${domaineLocal()}.`, 'adresse_prise', 409);
-  db.prepare("UPDATE demenagement_arrivees SET etat = 'echec', erreur = 'remplacée', maj_le = datetime('now') WHERE email = ? AND etat IN ('annonce', 'pret')").run(email);
+  db.prepare("UPDATE demenagement_arrivees SET etat = 'echec', erreur = 'remplacée', maj_le = datetime('now') WHERE email = ? AND domaine = ? AND etat IN ('annonce', 'pret')").run(email, emetteur); // jamais celle d'un autre serveur (F-C32DC0)
+  if (db.prepare('SELECT 1 FROM demenagement_arrivees WHERE id = ? AND domaine <> ?').get(o.id, emetteur)) throw new ErreurFederation('Ce numéro d’arrivée est déjà utilisé.', 'requete', 409);
   db.prepare('INSERT OR REPLACE INTO demenagement_arrivees (id, de, domaine, vers, email, nom, cle, cle_signature, jeton) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(o.id, de.adresse, emetteur, vers.adresse, email, String(o.nom || '').slice(0, 80), o.cle, o.cleSignature, o.jeton);
   return { ok: true };
@@ -247,15 +253,20 @@ export async function tirer(id) {
   const a = db.prepare('SELECT * FROM demenagement_arrivees WHERE id = ?').get(id);
   if (!a || !['pret', 'transfert'].includes(a.etat)) return null;
   maj('demenagement_arrivees', a.id, { etat: 'transfert' });
+  let octets = 0;
   try {
     const pages = [];
     let curseur = null;
     for (let i = 0; i < 100_000; i++) {
       const rep = await appelSigne(a.domaine, '/v1/demenagement/page', { id: a.id, jeton: a.jeton, curseur }, { reponseMax: PAGE_REPONSE_MAX, delai: PAGE_DELAI });
       if (rep.statut !== 200 || !rep.json?.page) throw new Error(rep.json?.error || `page refusée (${rep.statut})`);
-      pages.push(rep.json.page);
-      if (rep.json.suivant == null) break;
-      curseur = rep.json.suivant;
+      octets += rep.corps.length; octetsEnCours += rep.corps.length;
+      if (octetsEnCours > arriveesMax()) throw new Error('compte trop volumineux pour ce serveur');
+      pages.push(i ? rep.corps : rep.json.page); // le courrier reste en octets : il est relu page par page
+      const { suivant } = rep.json;
+      if (suivant == null) break;
+      if (!Number.isSafeInteger(suivant) || (i && (suivant <= curseur || !rep.json.page.items?.length))) throw new Error('le paquet n’avance pas');
+      curseur = suivant;
     }
     // Le paquet doit être celui de la personne annoncée : mêmes clés que celles signées.
     const c = pages[0]?.compte || {};
@@ -273,7 +284,7 @@ export async function tirer(id) {
   } catch (e) {
     maj('demenagement_arrivees', a.id, { etat: 'echec', erreur: String(e.message || e).slice(0, 500) });
     throw e;
-  }
+  } finally { octetsEnCours -= octets; }
 }
 
 export const arrivee = (id) => db.prepare('SELECT id, de, vers, email, etat, erreur, user_id AS userId FROM demenagement_arrivees WHERE id = ?').get(id) || null;

@@ -55,12 +55,26 @@ Le lecteur exige `domaine` = le domaine demandé et `api` sur la même origine q
 | `POST /api/federation/v1/fichiers/partage` | avis : un élément est partagé avec un compte d'ici (vue chiffrée) |
 | `POST /api/federation/v1/fichiers/retrait` | avis : ce partage est retiré |
 | `POST /api/federation/v1/fichiers/elements` | `{ pour, ids }` → vue de chaque élément partagé avec `pour`, `null` s'il ne l'est plus |
-| `POST /api/federation/v1/fichiers/dossier` | `{ pour, dossier }` → contenu d'un dossier partagé |
+| `POST /api/federation/v1/fichiers/dossier` | `{ pour, dossier, page?, apres? }` → contenu d'un dossier partagé ; avec `page: true`, par pages d'environ 2 Mio : redonner `suite` dans `apres` |
 | `POST /api/federation/v1/fichiers/contenu` | `{ pour, element, version?, debut? }` → contenu chiffré, **en flux** (200 ou 206) |
 | `POST /api/federation/v1/fichiers/quitter` | `{ pour, element }` : le membre ne veut plus de ce partage |
+| `POST /api/federation/v1/fichiers/renommer` | `{ pour, element, meta, metaIv, base? }` |
+| `POST /api/federation/v1/fichiers/versions` · `restaurer` | `{ pour, element }` · `{ pour, element, version }` |
+| `POST /api/federation/v1/fichiers/creer` | `{ pour, dossier, element: { type, meta, metaIv, cle } }` → l'élément créé |
+| `POST /api/federation/v1/fichiers/jeter` | `{ pour, element, versionBase? }` : à la corbeille du propriétaire |
+| `POST /api/federation/v1/fichiers/envois-dossier` · `retirer-vide` | `{ pour, dossier }` · `{ pour, element }` |
+| `POST /api/federation/v1/fichiers/envois` · `envoi/ouvrir` | `{ pour, element }` · `{ pour, element, envoi: { taille, chiffrement, versionBase?, … } }` |
+| `POST /api/federation/v1/fichiers/envoi/etat` · `envoi/abandonner` | `{ pour, envoi }` |
+| `POST /api/federation/v1/fichiers/paquet` | une ligne JSON `{ pour, envoi, debut, versionBase? }`, `\n`, puis les octets (≤ 20 Mio) |
+| `POST /api/federation/v1/agenda/invitation` | `{ v, pour, de: { adresse, nom }, evenement }` → `{ ok, statut? }` : l'état entier de l'événement |
+| `POST /api/federation/v1/agenda/annulation` | `{ v, pour, uid, revision }` |
+| `POST /api/federation/v1/agenda/reponse` | `{ v, pour: <organisateur>, de: <invité>, uid, statut, revision }` |
 
-Les points d'entrée `fichiers/*` (lecture seule) sont décrits dans
-[`docs/stockage-et-fichiers.md`](../../../docs/stockage-et-fichiers.md), L8. `pour` est toujours une
+Les points d'entrée `agenda/*` (capacité `agenda`) sont décrits dans
+[`docs/agenda-entre-serveurs.md`](../../../docs/agenda-entre-serveurs.md) ; leur débit est compté à part (2 ×).
+
+Les points d'entrée `fichiers/*` sont décrits dans
+[`docs/stockage-et-fichiers.md`](../../../docs/stockage-et-fichiers.md), L8 (lire), L9 (modifier), L10 (ajouter) et L11 (jeter). `pour` est toujours une
 adresse du serveur qui signe : un serveur ne demande qu'au nom de ses comptes. La réponse de
 `fichiers/contenu` n'a pas de plafond de taille ; le délai de 8 s s'y applique à chaque silence.
 
@@ -82,6 +96,13 @@ Contrôles du destinataire, dans cet ordre : limite par IP (300/min) → taille 
 en-têtes → date à ±5 min → politique (mode, blocages) → empreinte du corps → signature
 (clé mémorisée ; si elle échoue, relecture du document une fois) → nonce jamais vu (gardé
 10 min, enregistré seulement après la signature) → débit par serveur (60/min par défaut).
+
+`fichiers/paquet` fait exception : en-têtes et signature sont contrôlés **avant** de lire le corps,
+puis l'empreinte sur le corps lu. Son débit est compté à part (2 × le débit réglé), comme celui des
+autres modifications de fichiers (4 ×) et des lectures de fichiers (4 ×).
+
+Les capacités ajoutées après la première version s'annoncent dans `capacites`, au document
+`/.well-known/comet`. Un chemin inconnu répond `404` `inconnue`.
 
 Codes : `401` non signée / date / digest / signature, `403` bloqué / clé changée /
 usurpation, `409` rejeu, `413` trop gros, `429` débit.

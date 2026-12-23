@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { statSync } from 'node:fs';
 import { listDownloads, resolveOs, resolveAssetByName, fetchAssetBytes, cachedPath, streamFile, streamThrough } from '../services/releases.js';
+import { envoyerFlux } from './attachments.js';
 
 const router = Router();
 
@@ -21,7 +22,7 @@ router.get('/desktop/:os', async (req, res) => {
     res.setHeader('Content-Length', asset.size);
 
     const cached = cachedPath(asset);
-    if (cached) { streamFile(cached).pipe(res); return; }   // déjà en cache → service direct
+    if (cached) { envoyerFlux(streamFile(cached), res); return; }   // déjà en cache → service direct
     await streamThrough(asset, res);                        // sinon → relais + mise en cache
   } catch {
     if (!res.headersSent) res.status(502).json({ error: 'Téléchargement temporairement indisponible' });
@@ -53,7 +54,7 @@ router.get('/updates/:file', async (req, res) => {
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Length', asset.size);
     const cached = cachedPath(asset);
-    if (cached) { streamFile(cached).pipe(res); return; }
+    if (cached) { envoyerFlux(streamFile(cached), res); return; }
     await streamThrough(asset, res);
   } catch {
     if (!res.headersSent) res.status(502).end();

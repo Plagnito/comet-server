@@ -88,7 +88,8 @@ export const LIMITES = Object.freeze({
 
 // « camille@serveur-a.fr » → { local: 'camille', domaine: 'serveur-a.fr' }
 export function decouper(adresse) {
-  const a = String(adresse || '').trim().toLowerCase();
+  if (typeof adresse !== 'string') return null;
+  const a = adresse.trim().toLowerCase();
   const i = a.lastIndexOf('@');
   if (i < 1 || i === a.length - 1) return null;
   const local = a.slice(0, i);

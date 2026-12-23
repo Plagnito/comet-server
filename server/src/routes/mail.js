@@ -65,7 +65,8 @@ router.use(async (req, res, next) => {
         if (!/^attachment\b/i.test(res.get('Content-Disposition') || '')) res.set('Content-Disposition', 'attachment');
       }
       res.set('X-Content-Type-Options', 'nosniff');
-      return res.status(Number(r.statut) || 502).send(Buffer.from(String(r.corps || ''), 'base64'));
+      // Un 401 de la box parle de sa copie du compte, pas de cette session : le navigateur s'y tromperait.
+      return res.status(Number(r.statut) === 401 ? 502 : Number(r.statut) || 502).send(Buffer.from(String(r.corps || ''), 'base64'));
     } catch { /* box tombée pendant la demande : on retombe sur le central */ }
   }
   res.set('X-Comet-Box', 'injoignable');

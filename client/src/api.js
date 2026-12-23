@@ -1,4 +1,4 @@
-import { tr } from './i18n.js';
+import { tr, trServeur } from './i18n.js';
 // Jeton uniquement en mémoire : recharger/fermer demande une reconnexion.
 const TOKEN_KEY = 'comet.token';
 let memoryToken = null;
@@ -49,7 +49,7 @@ async function parLaBox(method, path, body) {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('comet:box', { detail: 'canal' }));
   if (r.statut >= 400) {
     const brut = (r.donnees && r.donnees.error) || null;
-    const err = new Error(brut ? tr(brut) : tr("Erreur {statut}", { statut: r.statut }));
+    const err = new Error(brut ? trServeur(brut) : tr("Erreur {statut}", { statut: r.statut }));
     err.status = r.statut; err.data = r.donnees; err.brut = brut;
     throw err;
   }
@@ -96,7 +96,7 @@ async function requeteReseau(method, path, body) {
     // Le message du serveur est en français : on l'affiche traduit, et `err.brut` garde le
     // texte d'origine pour le code qui reconnaît une erreur à ses mots (Login).
     const brut = (data && data.error) || null;
-    const err = new Error(brut ? tr(brut) : tr("Erreur {status}", { status: res.status }));
+    const err = new Error(brut ? trServeur(brut) : tr("Erreur {status}", { status: res.status }));
     err.status = res.status;
     err.brut = brut;
     err.data = data;

@@ -7,7 +7,13 @@ const SECRET = JWT_SECRET;
 const EXPIRE = JWT_EXPIRE;
 
 export const hashPassword = (pw) => bcrypt.hashSync(pw, 10);
-export const verifyPassword = (pw, hash) => bcrypt.compareSync(pw, hash);
+// Une empreinte peut venir d'un autre serveur (déménagement) : son coût décide du temps de calcul,
+// pendant lequel ce serveur ne répond plus à personne (F-DE272F). Au-delà de 12, elle est refusée.
+const EMPREINTE = /^\$2[aby]\$(0[4-9]|1[0-2])\$[./A-Za-z0-9]{53}$/;
+export const empreinteAcceptable = (hash) => typeof hash === 'string' && EMPREINTE.test(hash);
+export const verifyPassword = (pw, hash) => empreinteAcceptable(hash) && bcrypt.compareSync(pw, hash);
+// Comparée quand le compte n'existe pas : la réponse prend alors le même temps (F-8D57A3).
+export const EMPREINTE_FACTICE = hashPassword('aucun compte ne porte cette empreinte');
 
 export function signToken(user, sid) {
   return jwt.sign({ id: user.id, email: user.email, sid, av: user.auth_version || 0, purpose: 'session' }, SECRET, { expiresIn: EXPIRE });

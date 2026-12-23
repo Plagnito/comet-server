@@ -331,6 +331,9 @@ describe('fédération — deux serveurs', () => {
 
     // B (ou A) substitue la clé de chiffrement : le certificat ne la couvre plus → bloqué.
     const autre = await cc.exportPublicKey(await cc.generateKeyPair());
+    // Attestée, mais par un autre serveur que celui de l'adresse.
+    const ailleurs = await verifierDestinatairesFederes([{ ...dest, federe: { ...dest.federe, domaine: 'autre.test' } }]);
+    expect(ailleurs.erreurs[0]).toMatch(/incomplète/);
     const substitue = { ...dest, publicKey: autre, federe: { ...dest.federe, enregistrement: { ...dest.federe.enregistrement, cle: autre } } };
     expect((await cc.verifierClesDestinataires([substitue], opts(true))).erreurs).toHaveLength(1);
     // Certificat retiré en route alors que l'appareil l'avait vu : confirmation.

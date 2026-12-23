@@ -100,7 +100,17 @@
 .cal-cell .num { font-size: 13px; font-weight: 600; color: var(--text-2); width: 26px; height: 26px; display: grid; place-items: center; }
 .cal-cell.today .num { background: var(--accent); color: #fff; border-radius: 50%; }
 .cal-ev { margin-top: 4px; font-size: 11.5px; color: #fff; padding: 3px 7px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.cal-more { font-size: 11px; color: var(--muted); margin-top: 3px; padding-left: 2px; }
+/* Un formulaire plus haut que l'écran défile, au lieu de cacher ses boutons. */
+.agenda-modale { max-height: calc(100dvh - 48px); overflow-y: auto; }
+.agenda-modale .modal-foot { flex-wrap: wrap; }
+.cal-more { display: block; border: 0; background: none; font: inherit; font-size: 11px; color: var(--muted); margin-top: 3px; padding: 0 0 0 2px; cursor: pointer; text-align: left; }
+.cal-more:hover { color: var(--text); }
+/* Jours pas encore lus : ils ne doivent pas ressembler à des jours sans rien de prévu. */
+.cal-grid.inconnu .cal-cell { background: repeating-linear-gradient(135deg, var(--surface-2) 0 6px, var(--surface) 6px 12px); }
+.cal-panne { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cal-panne > span { flex: 1 1 220px; }
+.cal-autre-fin { border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--muted); padding: 4px 0 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.cal-autre-fin:hover { color: var(--text); }
 
 /* États & modales */
 /* Tableau Kanban */

@@ -11,7 +11,7 @@ import { verifierForceMotDePasse } from './motdepasse.js';
 import { migrerClesVersPQ } from './migration-pq.js';
 import { chargeConnexion, kdfPourDeverrouiller } from './session-cles.js';
 import { variantes } from './domaines.js';
-import { tr, langue } from './i18n.js';
+import { tr, langue, trServeur } from './i18n.js';
 
 const AuthCtx = createContext(null);
 export const useAuth = () => useContext(AuthCtx);

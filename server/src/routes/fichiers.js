@@ -12,31 +12,25 @@ import { adresseEnregistree } from '../services/address-reservation.js';
 import {
   acces, auMoins, ancetres, descendants, idValide, nouvelId, profondeur, purgerArbre, elaguerVersions,
   quota, tailleClaire, lienValide, sousLien, LIMITES_FICHIERS, AVEC_TAILLE, vue,
+  metaValide, renommerNoeud, listerVersions, restaurerVersion, arreterEnvoisSansDroit, creerNoeud, retirerVide, jeterNoeud, jetePar, arreterEnvoisHorsDroit, signatureSure,
 } from '../services/fichiers.js';
 import {
-  ouvrirEnvoi, lireEnvoi, vueEnvoi, ecrirePaquet, abandonnerEnvoi, tailleChiffreePossible,
+  demanderEnvoi, lireEnvoi, vueEnvoi, ecrirePaquet, abandonnerEnvoi, envoisDe, envoisDans, publierVersion, changerBase, opaque, lireChiffrement,
 } from '../services/fichiers-envois.js';
 import { federationActive, decouper, estDomaineDistant } from '../federation/config.js';
 import { adresseDe } from '../federation/service.js';
 import {
   membreDistant, annoncerPartage, annoncerRetrait, listerDistants, dossierDistant, contenuDistant, quitterDistant, ErreurDistante,
 } from '../federation/fichiers.js';
+import {
+  CAPACITE_ECRITURE, renommerDistant, restaurerDistant, versionsDistantes, envoisDistants, ouvrirEnvoiDistant, envoiDistant,
+  abandonDistant, paquetDistant, creerDistant, retirerVideDistant, jeterDistant, envoisDuDossierDistant,
+} from '../federation/fichiers-ecriture.js';
+import { saitFaire, ErreurFederation } from '../federation/pairs.js';
 
 const router = Router();
 
-// ── Formes acceptées ─────────────────────────────────────────────────────────
-// Des chaînes opaques : le serveur n'en vérifie que la taille et l'alphabet.
-const opaque = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && /^[A-Za-z0-9+/=:_-]+$/.test(v);
-const metaValide = (b) => opaque(b?.meta, 8192) && opaque(b?.metaIv, 64);
 const cleValide = (c) => opaque(c, 8192);
-
-function lireChiffrement(brut) {
-  let c;
-  try { c = JSON.parse(String(brut || '')); } catch { return null; }
-  if (!c || c.v !== 1 || !opaque(c.sel, 64) || !Number.isSafeInteger(c.tranche)
-    || c.tranche < 64 * 1024 || c.tranche > 16 * 1024 * 1024) return null;
-  return JSON.stringify({ v: 1, sel: c.sel, tranche: c.tranche });
-}
 
 const lireNoeud = (id) => db.prepare(`${AVEC_TAILLE} WHERE n.id = ?`).get(id);
 
@@ -188,14 +182,14 @@ router.get('/', (req, res) => {
 
 // Ce que d'autres membres m'ont partagé. La clé rendue est celle enveloppée pour moi.
 router.get('/partages-avec-moi', async (req, res) => {
-  const rows = db.prepare(`SELECT n.*, v.taille AS taille, v.chiffrement AS chiffrement, p.cle AS cle_pour_moi, p.droit AS droit,
+  const rows = db.prepare(`SELECT n.*, v.taille AS taille, v.chiffrement AS chiffrement, p.cle AS cle_pour_moi, p.droit AS droit, p.signature AS signature,
       u.email AS proprio_email, u.display_name AS proprio_nom
     FROM fichiers_partages p JOIN fichiers_noeuds n ON n.id = p.noeud_id
     JOIN users u ON u.id = n.proprietaire_id
     LEFT JOIN fichiers_versions v ON v.id = n.version_id
     WHERE p.membre_id = ? ORDER BY p.cree_le DESC`).all(req.user.id);
   const noeuds = rows.filter((n) => !ancetres(n.id).some((x) => x.corbeille_le)).map((n) => vue(n, {
-    cle: n.cle_pour_moi, partages: 0, droit: n.droit,
+    cle: n.cle_pour_moi, partages: 0, droit: n.droit, ...(n.signature ? { signature: JSON.parse(n.signature) } : {}),
     proprietaire: { email: n.proprio_email, nom: n.proprio_nom || '' },
   }));
   // Et ce que des membres d'autres serveurs m'ont partagé (relayé, rafraîchi auprès d'eux).
@@ -204,14 +198,14 @@ router.get('/partages-avec-moi', async (req, res) => {
   res.json({ noeuds: [...noeuds, ...distants] });
 });
 
-// ── Éléments d'un autre serveur, relayés pour la session (lecture seule) ─────
+// ── Éléments d'un autre serveur, relayés pour la session ─────────────────────
 const relayer = (traiter) => async (req, res) => {
   try {
     const r = await traiter(req, res);
     if (r) res.json(r);
   } catch (e) {
     if (res.headersSent) return res.destroy();
-    if (e instanceof ErreurDistante) return res.status(e.statut).json({ error: e.message });
+    if (e instanceof ErreurDistante) return res.status(e.statut).json({ error: e.message, ...e.details });
     console.error('[fichiers] distant :', e);
     res.status(500).json({ error: 'Erreur interne' });
   }
@@ -223,6 +217,27 @@ router.get('/distants/:domaine/contenu/:id', relayer((req, res) => {
     version: req.query.version ? Number(req.query.version) : null, debut: m ? Number(m[1]) : 0,
   }, res);
 }));
+// Modifier, si le propriétaire l'a permis (federation/fichiers-ecriture.js) : c'est son serveur qui décide.
+const D = '/distants/:domaine';
+const deD = (req) => [req.user.id, req.params.domaine];
+router.post(`${D}/noeuds`, relayer(async (req, res) => { res.status(201).json(await creerDistant(...deD(req), req.body)); }));
+router.delete(`${D}/noeuds/:id/vide`, relayer((req) => retirerVideDistant(...deD(req), req.params.id)));
+router.get(`${D}/envois`, relayer((req) => envoisDuDossierDistant(...deD(req), String(req.query.dossier || ''))));
+router.patch(`${D}/noeuds/:id`, relayer((req) => renommerDistant(...deD(req), req.params.id, req.body)));
+router.post(`${D}/noeuds/:id/corbeille`, relayer((req) => jeterDistant(...deD(req), req.params.id, req.body)));
+router.get(`${D}/noeuds/:id/versions`, relayer((req) => versionsDistantes(...deD(req), req.params.id)));
+router.post(`${D}/noeuds/:id/versions/:vid/restaurer`, relayer((req) => restaurerDistant(...deD(req), req.params.id, req.params.vid)));
+router.get(`${D}/noeuds/:id/envois`, relayer((req) => envoisDistants(...deD(req), req.params.id)));
+router.post(`${D}/noeuds/:id/envois`, relayer(async (req, res) => { res.status(201).json(await ouvrirEnvoiDistant(...deD(req), req.params.id, req.body)); }));
+router.get(`${D}/envois/:eid`, relayer((req) => envoiDistant(...deD(req), req.params.eid)));
+router.delete(`${D}/envois/:eid`, relayer((req) => abandonDistant(...deD(req), req.params.eid)));
+router.put(`${D}/envois/:eid`, async (req, res) => {
+  await relayer(async () => {
+    const r = await paquetDistant(req, res, ...deD(req), req.params.eid);
+    res.status(r.statut).json(r.corps);
+  })(req, res);
+  if (!req.readableEnded) req.resume(); // refusé avant lecture : ne pas laisser la connexion en suspens
+});
 router.delete('/distants/:domaine/:id', relayer((req) => quitterDistant(req.user.id, req.params.domaine, req.params.id)));
 
 // La corbeille, avec pour chaque élément la chaîne de ses dossiers : l'appareil en a besoin
@@ -235,7 +250,7 @@ router.get('/corbeille', (req, res) => {
       const d = db.prepare('SELECT id, parent_id, cle, meta, meta_iv FROM fichiers_noeuds WHERE id = ?').get(x.id);
       return { id: d.id, parent: d.parent_id, cle: d.cle, meta: d.meta, metaIv: d.meta_iv };
     });
-    return vue(n, { chaine });
+    return vue(n, { chaine, jetePar: jetePar(n) });
   });
   res.json({ noeuds, joursAvantEffacement: LIMITES_FICHIERS.corbeilleJours });
 });
@@ -247,23 +262,21 @@ router.get('/quota', (req, res) => res.json(quota(req.user.id)));
 // Un dossier, ou un fichier encore vide (son contenu suit par PUT …/contenu).
 router.post('/noeuds', (req, res) => {
   const b = req.body || {};
-  if (!['dossier', 'fichier'].includes(b.type) || !metaValide(b) || !cleValide(b.cle)) {
-    return res.status(400).json({ error: 'Élément mal formé' });
-  }
-  let proprietaire = req.user.id;
+  let parent = null;
   if (b.parent) {
     const a = exiger(req, res, 'ecriture', { id: String(b.parent) });
     if (!a) return;
-    if (a.noeud.type !== 'dossier') return res.status(400).json({ error: 'On ne range que dans un dossier' });
-    if (profondeur(a.noeud.id) + 1 >= LIMITES_FICHIERS.profondeur) return res.status(400).json({ error: 'Trop de dossiers imbriqués' });
-    proprietaire = a.noeud.proprietaire_id;
+    parent = a.noeud;
   }
-  const nb = db.prepare('SELECT COUNT(*) AS n FROM fichiers_noeuds WHERE proprietaire_id = ?').get(proprietaire).n;
-  if (nb >= LIMITES_FICHIERS.noeuds) return res.status(507).json({ error: 'Trop de fichiers et dossiers sur ce compte' });
-  const id = nouvelId();
-  db.prepare(`INSERT INTO fichiers_noeuds (id, proprietaire_id, parent_id, type, meta, meta_iv, cle, cree_par)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, proprietaire, b.parent || null, b.type, b.meta, b.metaIv, b.cle, req.user.id);
-  res.status(201).json({ noeud: vue(lireNoeud(id)) });
+  try { res.status(201).json({ noeud: vue(creerNoeud(req.user.id, b, parent)) }); } catch (e) { refuser(res, e, 'Création impossible'); }
+});
+
+// Un fichier créé puis resté sans contenu (envoi refusé, abandonné) : qui l'a créé le retire.
+router.delete('/noeuds/:id/vide', (req, res) => {
+  const a = exiger(req, res, 'ecriture');
+  if (!a) return;
+  if (!retirerVide(req.user.id, a.noeud)) return res.status(409).json({ error: 'Ce fichier a déjà un contenu' });
+  res.json({ ok: true });
 });
 
 // Le contenu chiffré d'un fichier : chaque envoi fait une version.
@@ -296,42 +309,20 @@ router.put('/noeuds/:id/contenu', async (req, res) => {
 // le paquet en cours. Seul l'auteur d'un envoi le poursuit, le consulte ou l'abandonne (le
 // propriétaire du fichier peut aussi l'abandonner).
 
-// Publie la version d'un envoi complet (appelé dans une transaction).
-function publierVersion(noeudId, auteurId) {
-  return (envoi) => {
-    const n = db.prepare('SELECT id FROM fichiers_noeuds WHERE id = ? AND corbeille_le IS NULL').get(noeudId);
-    if (!n) throw storageError(404, 'Fichier introuvable');
-    const v = db.prepare('INSERT INTO fichiers_versions (noeud_id, transfer_id, taille, chiffrement, auteur_id) VALUES (?, ?, ?, ?, ?)')
-      .run(noeudId, envoi.transfer_id, envoi.taille, envoi.chiffrement, auteurId);
-    db.prepare("UPDATE fichiers_noeuds SET version_id = ?, maj_le = datetime('now') WHERE id = ?").run(v.lastInsertRowid, noeudId);
-    return { versionId: Number(v.lastInsertRowid), taille: tailleClaire(envoi.taille, envoi.chiffrement) };
-  };
-}
+// Un refus des services : son message, et ce que l'appareil doit savoir pour continuer.
+const refuser = (res, e, sinon, extra = {}) => res.status(e.status || 500).json({
+  error: e.status ? e.message : sinon, code: e.code || null, ...(e.versionActuelle === undefined ? {} : { versionActuelle: e.versionActuelle, par: e.parUtilisateur?.email || null }), ...extra,
+});
 
+// `versionBase` (facultatif) : la version que l'appareil remplace. Une autre depuis : 409 « conflit ».
 router.post('/noeuds/:id/envois', (req, res) => {
   const a = exiger(req, res, 'ecriture');
   if (!a) return;
-  if (a.noeud.type !== 'fichier') return res.status(400).json({ error: 'Un dossier n’a pas de contenu' });
-  const b = req.body || {};
-  const chiffrement = lireChiffrement(JSON.stringify(b.chiffrement ?? null));
-  const taille = Number(b.taille);
-  if (!chiffrement || !tailleChiffreePossible(taille, JSON.parse(chiffrement).tranche)) {
-    return res.status(400).json({ error: 'Taille ou paramètres de chiffrement invalides' });
-  }
-  // L'empreinte (nom, taille, date du fichier d'origine) est scellée par l'appareil : opaque ici.
-  const avecEmpreinte = b.empreinte !== undefined && b.empreinte !== null;
-  if (avecEmpreinte && !(opaque(b.empreinte, 4096) && opaque(b.empreinteIv, 64))) {
-    return res.status(400).json({ error: 'Empreinte mal formée' });
-  }
-  try {
-    const e = ouvrirEnvoi({
-      noeudId: a.noeud.id, auteurId: req.user.id, taille, chiffrement,
-      empreinte: avecEmpreinte ? b.empreinte : null, empreinteIv: avecEmpreinte ? b.empreinteIv : null,
-    });
-    res.status(201).json({ envoi: vueEnvoi(e) });
-  } catch (e) {
-    res.status(e.status || 500).json({ error: e.status ? e.message : 'Envoi impossible' });
-  }
+  try { res.status(201).json({ envoi: vueEnvoi(demanderEnvoi(a.noeud, req.user.id, req.body)) }); } catch (e) { refuser(res, e, 'Envoi impossible'); }
+});
+router.get('/noeuds/:id/envois', (req, res) => {
+  const a = exiger(req, res, 'ecriture');
+  if (a) res.json({ envois: envoisDe(req.user.id, a.noeud.id).map(vueEnvoi) });
 });
 
 // Mes envois inachevés dans un dossier (`dossier`, ou la racine sans) : de quoi reconnaître,
@@ -339,9 +330,7 @@ router.post('/noeuds/:id/envois', (req, res) => {
 router.get('/envois', (req, res) => {
   const dossier = req.query.dossier ? String(req.query.dossier) : null;
   if (dossier && !exiger(req, res, 'lecture', { id: dossier })) return;
-  const lignes = db.prepare(`SELECT e.* FROM fichiers_envois e JOIN fichiers_noeuds n ON n.id = e.noeud_id
-    WHERE e.auteur_id = ? AND n.corbeille_le IS NULL AND ${dossier ? 'n.parent_id = ?' : 'n.parent_id IS NULL'}
-    ORDER BY e.cree_le`).all(...(dossier ? [req.user.id, dossier] : [req.user.id]));
+  const lignes = envoisDans(req.user.id, dossier);
   res.json({ envois: lignes.map((e) => ({ ...vueEnvoi(e), noeud: vue(lireNoeud(e.noeud_id)) })) });
 });
 
@@ -360,12 +349,13 @@ router.get('/envois/:eid', (req, res) => {
 
 // Un paquet, à la position `X-Debut` (qui doit être la position confirmée, `recu`).
 router.put('/envois/:eid', async (req, res) => {
-  const e = monEnvoi(req, res);
+  let e = monEnvoi(req, res);
   if (!e) { req.resume(); return; }
   const a = exiger(req, res, 'ecriture', { id: e.noeud_id });
   if (!a) { req.resume(); return; }
   const debut = Number(req.get('X-Debut'));
   try {
+    if (req.get('X-Version-Base') !== undefined) e = changerBase(e, Number(req.get('X-Version-Base')));
     const r = await ecrirePaquet(req, e, debut, publierVersion(e.noeud_id, req.user.id));
     if (!r.termine) return res.json({ recu: r.recu, taille: r.taille });
     elaguerVersions(e.noeud_id);
@@ -375,9 +365,7 @@ router.put('/envois/:eid', async (req, res) => {
     // Après un refus, fermer plutôt que de lire le reste d'un paquet qu'on n'écrira pas.
     res.setHeader('Connection', 'close');
     const apres = lireEnvoi(e.id);
-    res.status(err.status || 500).json({
-      error: err.status ? err.message : 'Paquet non enregistré', code: err.code || null, recu: apres ? apres.recu : null,
-    });
+    refuser(res, err, 'Paquet non enregistré', { recu: apres ? apres.recu : null });
   }
 });
 
@@ -410,20 +398,13 @@ router.get('/noeuds/:id/contenu', (req, res) => {
 router.get('/noeuds/:id/versions', (req, res) => {
   const a = exiger(req, res, 'lecture');
   if (!a) return;
-  const rows = db.prepare(`SELECT v.id, v.taille, v.chiffrement, v.cree_le, u.email, u.display_name FROM fichiers_versions v
-    LEFT JOIN users u ON u.id = v.auteur_id WHERE v.noeud_id = ? ORDER BY v.id DESC`).all(a.noeud.id);
-  res.json({
-    versions: rows.map((v) => ({ id: v.id, taille: tailleClaire(v.taille, v.chiffrement), creeLe: v.cree_le, auteur: v.email ? { email: v.email, nom: v.display_name || '' } : null, courante: v.id === a.noeud.version_id })),
-    max: LIMITES_FICHIERS.versions,
-  });
+  res.json(listerVersions(a.noeud));
 });
 
 router.post('/noeuds/:id/versions/:vid/restaurer', (req, res) => {
   const a = exiger(req, res, 'ecriture');
   if (!a) return;
-  const v = db.prepare('SELECT id FROM fichiers_versions WHERE id = ? AND noeud_id = ?').get(Number(req.params.vid), a.noeud.id);
-  if (!v) return res.status(404).json({ error: 'Version introuvable' });
-  db.prepare("UPDATE fichiers_noeuds SET version_id = ?, maj_le = datetime('now') WHERE id = ?").run(v.id, a.noeud.id);
+  if (!restaurerVersion(a.noeud.id, req.params.vid)) return res.status(404).json({ error: 'Version introuvable' });
   res.json({ noeud: vue(lireNoeud(a.noeud.id)) });
 });
 
@@ -450,19 +431,22 @@ router.patch('/noeuds/:id', (req, res) => {
       if (profondeur(parent) + 1 >= LIMITES_FICHIERS.profondeur) return res.status(400).json({ error: 'Trop de dossiers imbriqués' });
     }
     db.prepare("UPDATE fichiers_noeuds SET parent_id = ?, cle = ?, maj_le = datetime('now') WHERE id = ?").run(parent, b.cle, a.noeud.id);
+    arreterEnvoisHorsDroit(a.noeud.id);
   }
   if (renommer) {
-    db.prepare("UPDATE fichiers_noeuds SET meta = ?, meta_iv = ?, maj_le = datetime('now') WHERE id = ?").run(b.meta, b.metaIv, a.noeud.id);
+    try { renommerNoeud(a.noeud.id, b, b.base); } catch (e) { return refuser(res, e, 'Renommage impossible'); }
   }
   res.json({ noeud: vue(lireNoeud(a.noeud.id)) });
 });
 
 // ── Corbeille ────────────────────────────────────────────────────────────────
 
+// À la corbeille du propriétaire, par lui ou par un membre qui peut modifier le dossier.
 router.post('/noeuds/:id/corbeille', (req, res) => {
-  const a = exiger(req, res, 'proprietaire');
+  const a = exiger(req, res, 'ecriture');
   if (!a) return;
-  db.prepare("UPDATE fichiers_noeuds SET corbeille_le = datetime('now') WHERE id = ?").run(a.noeud.id);
+  try { jeterNoeud(req.user.id, a, req.body?.versionBase); } catch (e) { return refuser(res, e, 'Mise à la corbeille impossible'); }
+  arreterEnvoisHorsDroit(a.noeud.id);
   res.json({ ok: true, joursAvantEffacement: LIMITES_FICHIERS.corbeilleJours });
 });
 
@@ -473,7 +457,7 @@ router.post('/noeuds/:id/restaurer', (req, res) => {
   if (ancetres(a.noeud.id).slice(1).some((x) => x.corbeille_le)) {
     return res.status(409).json({ error: 'Son dossier est aussi dans la corbeille : restaurez d’abord le dossier', code: 'parent_corbeille' });
   }
-  db.prepare('UPDATE fichiers_noeuds SET corbeille_le = NULL WHERE id = ?').run(a.noeud.id);
+  db.prepare('UPDATE fichiers_noeuds SET corbeille_le = NULL, corbeille_par = NULL WHERE id = ?').run(a.noeud.id);
   res.json({ noeud: vue(lireNoeud(a.noeud.id)) });
 });
 
@@ -497,15 +481,16 @@ router.post('/corbeille/vider', (req, res) => {
 router.get('/noeuds/:id/partages', (req, res) => {
   const a = exiger(req, res, 'proprietaire');
   if (!a) return;
-  const rows = db.prepare(`SELECT p.droit, p.cree_le, u.email, u.display_name, u.distant_domaine FROM fichiers_partages p
+  const rows = db.prepare(`SELECT p.droit, p.cree_le, p.signature, u.email, u.display_name, u.distant_domaine FROM fichiers_partages p
     JOIN users u ON u.id = p.membre_id WHERE p.noeud_id = ? ORDER BY p.cree_le`).all(a.noeud.id);
-  res.json({ partages: rows.map((p) => ({ email: p.email, nom: p.display_name || '', droit: p.droit, creeLe: p.cree_le, distant: p.distant_domaine || null })) });
+  res.json({ partages: rows.map((p) => ({ email: p.email, nom: p.display_name || '', droit: p.droit, creeLe: p.cree_le, distant: p.distant_domaine || null, signe: !!p.signature })) });
 });
 
 // Partager (ou changer le droit) : `cle` est la clé du nœud enveloppée pour le membre.
-router.put('/noeuds/:id/partages', (req, res) => {
+router.put('/noeuds/:id/partages', async (req, res) => {
   const { email, droit, cle } = req.body || {};
-  if (!['lecture', 'ecriture'].includes(droit) || !cleValide(cle)) return res.status(400).json({ error: 'Partage mal formé' });
+  const signature = signatureSure(req.body?.signature);
+  if (!['lecture', 'ecriture'].includes(droit) || !cleValide(cle) || (req.body.signature != null && !signature)) return res.status(400).json({ error: 'Partage mal formé' });
   const a = exiger(req, res, 'proprietaire');
   if (!a) return;
   const local = compteMembre(email);
@@ -514,14 +499,47 @@ router.put('/noeuds/:id/partages', (req, res) => {
   if (m.id === req.user.id) return res.status(400).json({ error: 'Ce fichier est déjà à vous' });
   const proprio = local ? null : db.prepare('SELECT id, email, display_name, distant_domaine FROM users WHERE id = ?').get(req.user.id);
   if (!local) {
-    // Première version : un membre d'un autre serveur lit, il n'écrit pas ici.
-    if (droit !== 'lecture') return res.status(400).json({ error: 'Un membre d’un autre serveur peut, pour l’instant, seulement lire.', code: 'distant_lecture' });
     if (!adresseDe(proprio)) return res.status(400).json({ error: 'Votre compte n’a pas d’adresse joignable depuis les autres serveurs.', code: 'sans_adresse' });
+    // Un serveur plus ancien ne saurait pas relayer une modification : le dire maintenant, plutôt
+    // que de laisser la personne d'en face devant un partage qui ne tient pas sa promesse.
+    if (droit === 'ecriture') {
+      const d = m.distant_domaine;
+      const partage = () => JSON.stringify(db.prepare('SELECT droit, cle FROM fichiers_partages WHERE noeud_id = ? AND membre_id = ?').get(a.noeud.id, m.id) || null);
+      const avant = partage();
+      try {
+        if (!(await saitFaire(d, CAPACITE_ECRITURE))) return res.status(409).json({ error: `Le serveur ${d} n’est pas encore à jour : ses membres peuvent seulement lire.`, code: 'distant_lecture' });
+      } catch (e) {
+        return res.status(502).json({ error: e instanceof ErreurFederation && e.code === 'bloque' ? e.message : `Le serveur ${d} ne répond pas pour l’instant : réessayez plus tard.` });
+      }
+      // Le temps de cette question, le fichier a pu changer de mains ou partir à la corbeille.
+      if (!exiger(req, res, 'proprietaire')) return;
+      if (partage() !== avant) return res.status(409).json({ error: 'Ce partage vient d’être changé ailleurs : vérifiez-le puis recommencez.' });
+    }
   }
-  db.prepare(`INSERT INTO fichiers_partages (noeud_id, membre_id, droit, cle, par_id) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT (noeud_id, membre_id) DO UPDATE SET droit = excluded.droit, cle = excluded.cle`)
-    .run(a.noeud.id, m.id, droit, cle, req.user.id);
+  db.prepare(`INSERT INTO fichiers_partages (noeud_id, membre_id, droit, cle, par_id, signature) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (noeud_id, membre_id) DO UPDATE SET droit = excluded.droit, cle = excluded.cle, signature = excluded.signature`)
+    .run(a.noeud.id, m.id, droit, cle, req.user.id, signature && JSON.stringify(signature));
+  if (droit === 'lecture') arreterEnvoisSansDroit(m.id);
   if (!local) annoncerPartage(a.noeud.id, m, proprio);
+  res.json({ ok: true, membre: { email: m.email, nom: m.display_name || '', distant: m.distant_domaine || null }, droit });
+});
+
+// Ramener une modification à la lecture. À part, parce que cela doit toujours marcher tout de suite :
+// sans la clé du membre, donc sans son serveur, même éteint. Ou poser la signature du propriétaire sur
+// un partage d'avant elle.
+router.patch('/noeuds/:id/partages', (req, res) => {
+  const { email, droit } = req.body || {};
+  const signature = signatureSure(req.body?.signature);
+  if (signature ? droit !== undefined : droit !== 'lecture') return res.status(400).json({ error: 'Partage mal formé' });
+  const a = exiger(req, res, 'proprietaire');
+  if (!a) return;
+  const m = compteMembre(email) || membreAutreServeur(email);
+  const r = m && (signature
+    ? db.prepare('UPDATE fichiers_partages SET signature = ? WHERE noeud_id = ? AND membre_id = ?').run(JSON.stringify(signature), a.noeud.id, m.id)
+    : db.prepare("UPDATE fichiers_partages SET droit = 'lecture' WHERE noeud_id = ? AND membre_id = ? AND droit = 'ecriture'").run(a.noeud.id, m.id));
+  if (!r?.changes) return res.status(404).json({ error: 'Partage introuvable' });
+  arreterEnvoisSansDroit(m.id);
+  if (m.distant_domaine) annoncerPartage(a.noeud.id, m, db.prepare('SELECT id, email, display_name, distant_domaine FROM users WHERE id = ?').get(req.user.id));
   res.json({ ok: true, membre: { email: m.email, nom: m.display_name || '', distant: m.distant_domaine || null }, droit });
 });
 
@@ -535,6 +553,7 @@ router.delete('/noeuds/:id/partages', (req, res) => {
   if (!lui && a?.droit !== 'proprietaire') return res.status(404).json({ error: 'Fichier introuvable' });
   const r = db.prepare('DELETE FROM fichiers_partages WHERE noeud_id = ? AND membre_id = ?').run(req.params.id, m.id);
   if (!r.changes) return res.status(404).json({ error: 'Partage introuvable' });
+  arreterEnvoisSansDroit(m.id);
   if (m.distant_domaine) annoncerRetrait(req.params.id, m);
   res.json({ ok: true });
 });

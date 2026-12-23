@@ -9,6 +9,10 @@ const DICO = {
   'Bonjour {nom}, {n} message(s)': 'Hello {nom}, {n} message(s)',
   'Clé désignée <1>non branchée</1>. Branchez-la.': 'Designated key <1>not plugged in</1>. Plug it in.',
   'Avec <1>{vers}</1> et votre mot de passe.': 'With <1>{vers}</1> and your password.',
+  'Fichier introuvable.': 'File not found.',
+  'Serveur {1} injoignable : {2}': 'Server {1} unreachable: {2}',
+  'Serveur {1} injoignable : {2} (essai {3})': 'Server {1} unreachable: {2} (try {3})',
+  'Champ « {1} » (a+b) invalide.': 'Invalid “{1}” (a+b) field.',
 };
 
 async function charger({ navigateur, choix } = {}) {
@@ -52,6 +56,25 @@ describe('i18n', () => {
     expect((await charger({ navigateur: 'de-DE' })).langue).toBe('fr');
     expect((await charger({ navigateur: 'en-US', choix: 'fr' })).langue).toBe('fr');
     expect((await charger({ navigateur: 'fr-FR', choix: 'en' })).langue).toBe('en');
+  });
+
+  it('messages du serveur : fixes, assemblés, avec leur cause ; le reste passe tel quel', async () => {
+    const m = await charger({ navigateur: 'en-GB' });
+    expect(m.trServeur('Fichier introuvable.')).toBe('File not found.');
+    expect(m.trServeur('Serveur a.test injoignable : ECONNREFUSED')).toBe('Server a.test unreachable: ECONNREFUSED');
+    expect(m.trServeur('Serveur a.test injoignable : Fichier introuvable.')).toBe('Server a.test unreachable: File not found.');
+    // Deux modèles conviennent : le plus précis gagne. Les signes du texte ne sont pas des motifs.
+    expect(m.trServeur('Serveur a.test injoignable : délai (essai 3)')).toBe('Server a.test unreachable: délai (try 3)');
+    expect(m.trServeur('Champ « nom » (a+b) invalide.')).toBe('Invalid “nom” (a+b) field.');
+    // Une partie variable ne se remplace pas elle-même.
+    expect(m.trServeur('Serveur {2} injoignable : x')).toBe('Server {2} unreachable: x');
+    expect(m.trServeur('Message inconnu')).toBe('Message inconnu');
+    for (const vide of [undefined, null, '']) expect(m.trServeur(vide) || 'défaut').toBe('défaut');
+  });
+
+  it('messages du serveur : en français, rien ne change', async () => {
+    const m = await charger({ navigateur: 'fr-FR' });
+    expect(m.trServeur('Serveur a.test injoignable : ECONNREFUSED')).toBe('Serveur a.test injoignable : ECONNREFUSED');
   });
 
   it('traduit, remplace les variables et retombe sur le français', async () => {

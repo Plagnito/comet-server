@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { escapeHtml } from '../util/html.js';
@@ -34,6 +35,33 @@ const callbackPage = (title, msg, nonce) => `<!doctype html><meta charset="utf-8
 <p style="color:#6b7399;font-size:13px">Vous pouvez fermer cette fenêtre.</p></div>
 <script nonce="${nonce}" data-cfasync="false">try{window.opener&&window.opener.postMessage({comet:'oauth-done'},'*')}catch(e){}setTimeout(()=>window.close(),2500)</script>`;
 
+// Le retour du fournisseur doit venir du navigateur qui a lancé la connexion : sinon un lien
+// préparé par quelqu'un d'autre reliait la boîte d'une victime à SON compte (F-11C643). Un témoin
+// HttpOnly, posé au départ, le prouve. L'application de bureau ouvre le fournisseur dans le
+// navigateur du système, qui n'a pas ce témoin : la page demande alors un accord qui nomme le compte.
+const TEMOIN = 'crymios_oauth'; const TEMOIN_ACCORD = 'crymios_oauth_accord';
+const empreinte = (v) => createHash('sha256').update(String(v)).digest('base64url');
+// En https, le nom `__Host-` interdit à un site voisin (autre sous-domaine) de poser NOTRE témoin.
+const enHttps = (req) => baseUrl(req).startsWith('https:');
+const nomTemoin = (req, nom) => (enHttps(req) ? `__Host-${nom}` : nom);
+const lireTemoin = (req, nom) => new RegExp(`(?:^|;\\s*)${nomTemoin(req, nom)}=([\\w-]{20,200})`).exec(req.headers.cookie || '')?.[1] || null;
+const memes = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const poserTemoin = (req, res, nom, valeur, sameSite) => res.cookie(nomTemoin(req, nom), valeur, {
+  httpOnly: true, sameSite, secure: enHttps(req), path: '/', maxAge: 10 * 60_000,
+});
+const oublierTemoin = (req, res, nom) => res.clearCookie(nomTemoin(req, nom), { httpOnly: true, secure: enHttps(req), path: '/' });
+function pageAccord(provider, compte, etat, code) {
+  const p = PROVIDERS[provider];
+  return `<!doctype html><meta charset="utf-8"><title>Relier la boîte</title>
+<body style="font-family:system-ui;background:#0b1020;color:#e6e9f5;display:grid;place-items:center;height:100vh;margin:0">
+<form method="post" action="/api/accounts/oauth/${provider}/accord" style="text-align:center;max-width:440px;padding:24px">
+<h2>Relier cette boîte ?</h2>
+<p style="color:#9aa3c7">Le courrier de la boîte ${escapeHtml(p.label)} que vous venez d’autoriser sera lu et envoyé depuis le compte Crymios <strong style="color:#e6e9f5">${escapeHtml(compte)}</strong>.</p>
+<p style="color:#9aa3c7">Si ce compte n’est pas le vôtre, fermez cette fenêtre.</p>
+<input type="hidden" name="state" value="${escapeHtml(etat)}"><input type="hidden" name="code" value="${escapeHtml(code)}">
+<button style="font:inherit;padding:12px 20px;border:0;border-radius:10px;background:#4f46e5;color:#fff;cursor:pointer">Relier à ce compte</button></form>`;
+}
+
 // ── OAuth : RETOUR du fournisseur (navigation navigateur, donc PAS de bearer) ──
 // Défini avant le verrou d'authentification : l'état signé porte l'utilisateur.
 router.get('/oauth/:provider/callback', async (req, res) => {
@@ -44,9 +72,39 @@ router.get('/oauth/:provider/callback', async (req, res) => {
   if (req.query.error) return res.status(400).send(callbackPage('Connexion refusée', escapeHtml(req.query.error_description || req.query.error), nonce));
   const st = verifyState(String(req.query.state || ''));
   if (!st || st.provider !== provider || !isOAuthProvider(provider)) return res.status(400).send(callbackPage('Lien invalide', 'État de connexion expiré ou invalide.', nonce));
+  const temoin = lireTemoin(req, TEMOIN);
+  if (temoin && memes(empreinte(temoin), st.n)) return relier(req, res, provider, st, String(req.query.code || ''));
+  const compte = db.prepare('SELECT email FROM users WHERE id = ?').get(st.uid);
+  if (!compte) return res.status(400).send(callbackPage('Lien invalide', 'État de connexion expiré ou invalide.', nonce));
+  const accord = randomBytes(32).toString('base64url');
+  poserTemoin(req, res, TEMOIN_ACCORD, `${accord}-${empreinte(accord + req.query.state)}`, 'strict');
+  // Avec « no-referrer » (le réglage général), le navigateur enverrait « Origin: null » et notre propre
+  // contrôle d'origine refuserait l'accord. L'origine seule : l'adresse de cette page contient le code.
+  res.set('Referrer-Policy', 'strict-origin');
+  res.send(pageAccord(provider, compte.email, String(req.query.state), String(req.query.code || '')));
+});
+
+// L'accord vient de NOTRE page, ouverte dans ce navigateur (témoin « strict »), pour cet état-là.
+router.post('/oauth/:provider/accord', express.urlencoded({ extended: false, limit: '20kb' }), async (req, res) => {
+  const provider = req.params.provider;
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.set('Cache-Control', 'no-store');
+  const etat = String(req.body?.state || '');
+  const t = lireTemoin(req, TEMOIN_ACCORD);
+  const st = verifyState(etat);
+  if (!t || !memes(t.slice(44), empreinte(t.slice(0, 43) + etat)) || !st || st.provider !== provider || !isOAuthProvider(provider)) {
+    return res.status(400).send(callbackPage('Lien invalide', 'État de connexion expiré ou invalide.', res.locals.scriptNonce));
+  }
+  oublierTemoin(req, res, TEMOIN_ACCORD);
+  return relier(req, res, provider, st, String(req.body.code || ''));
+});
+
+async function relier(req, res, provider, st, code) {
+  const nonce = res.locals.scriptNonce;
+  oublierTemoin(req, res, TEMOIN);
   try {
     const redirectUri = redirectUriFor(req, provider);
-    const tok = await exchangeCode(provider, String(req.query.code || ''), redirectUri);
+    const tok = await exchangeCode(provider, code, redirectUri);
     if (!tok.refresh_token) throw new Error('Aucun jeton de rafraîchissement reçu (réautorisez en accordant l’accès hors-ligne).');
     const email = await extractEmail(provider, tok); // via id_token (pas d'appel ressource)
     const p = PROVIDERS[provider];
@@ -67,7 +125,7 @@ router.get('/oauth/:provider/callback', async (req, res) => {
   } catch (e) {
     res.status(502).send(callbackPage('Connexion impossible', escapeHtml(e.message || e), nonce));
   }
-});
+}
 
 router.use(authRequired);
 
@@ -80,7 +138,10 @@ router.get('/oauth/:provider/start', (req, res) => {
   if (!isOAuthProvider(provider)) return res.status(404).json({ error: 'Fournisseur inconnu' });
   if (!isConfigured(provider)) return res.status(400).json({ error: `OAuth ${PROVIDERS[provider].label} non configuré sur ce serveur` });
   const redirectUri = redirectUriFor(req, provider);
-  const state = signState({ uid: req.user.id, provider, t: Date.now() });
+  // Le témoin déjà posé resert : deux connexions lancées de front (Gmail et Outlook) restent valables.
+  const temoin = lireTemoin(req, TEMOIN) || randomBytes(32).toString('base64url');
+  poserTemoin(req, res, TEMOIN, temoin, 'lax');
+  const state = signState({ uid: req.user.id, provider, n: empreinte(temoin), t: Date.now() });
   res.json({ url: buildAuthUrl(provider, { state, redirectUri }) });
 });
 

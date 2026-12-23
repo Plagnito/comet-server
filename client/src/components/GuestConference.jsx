@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Conference as ConfManager } from '../conf.js';
 import CallStage from './CallStage.jsx';
 import Icon from './Icon.jsx';
-import { tr } from '../i18n.js';
+import { tr, trServeur } from '../i18n.js';
 
 const roomIdFromPath = () => decodeURIComponent((location.pathname.match(/\/rejoindre\/([^/?#]+)/) || [])[1] || '');
 
@@ -55,7 +55,7 @@ export default function GuestConference() {
       const r = await fetch(`/api/conf/rooms/${encodeURIComponent(roomId)}/guest`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: n }),
       });
-      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || tr("Impossible de rejoindre")); }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(trServeur(d.error) || tr("Impossible de rejoindre")); }
       const d = await r.json();
       nameRef.current = d.name || n;
       const c = new ConfManager(d.token, d.name || n, handleEvent);

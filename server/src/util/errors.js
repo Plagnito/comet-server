@@ -24,7 +24,9 @@ export const notFound = (msg = 'Introuvable', code = 'not_found') => new AppErro
 export const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 // Middleware d'erreurs final. À monter en dernier.
-export function errorHandler(err, req, res, _next) {
+export function errorHandler(err, req, res, next) {
+  // Réponse déjà commencée : on ne peut plus changer le statut ; Express coupe la connexion.
+  if (res.headersSent) { console.error('[error]', err); return next(err); }
   // Rejet CORS : routine, 403 sans stack.
   if (err && err.message === 'Origine non autorisée par CORS') {
     return res.status(403).json({ error: 'Origine non autorisée', code: 'cors_forbidden' });
@@ -32,7 +34,7 @@ export function errorHandler(err, req, res, _next) {
   // Erreur applicative typée : message sûr + code.
   if (err instanceof AppError || err?.expose) {
     if (Number.isSafeInteger(err.retryAfter) && err.retryAfter > 0) res.set('Retry-After', String(err.retryAfter));
-    return res.status(err.status || 400).json({ error: err.message, code: err.code || 'error' });
+    return res.status(err.status || 400).json({ error: err.message, code: err.code || 'error', ...(err.details || {}) });
   }
   // Inconnue : on journalise tout, on ne révèle rien.
   console.error('[error]', err);

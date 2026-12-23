@@ -119,6 +119,10 @@ l'appareil contre le vrai serveur).
   sont authentifiés. Une tranche retirée, ajoutée, déplacée, coupée ou modifiée fait refuser le
   fichier. Le blob est rangé sur les volumes du L1, au quota du compte qui l'envoie (le même que
   les pièces jointes).
+- **Le sel et la taille des tranches viennent de l'appareil, jamais du serveur.** À l'ouverture d'un
+  envoi, une réponse qui en rend d'autres est refusée ; à la reprise, ils sont relus dans l'empreinte
+  scellée. Avec le sel d'une ancienne version (même clé, même compteur), un serveur malveillant
+  retrouverait le nouveau contenu à partir de l'ancien. À la lecture, ils sont vérifiés avant usage.
 - **Versions** : chaque envoi en fait une ; on en garde 10 (`COMET_FICHIERS_VERSIONS`), la
   courante toujours comprise ; on peut relire ou restaurer une ancienne.
 - **Corbeille** : jeter cache aussi aux membres ; restaurer ; effacer pour de bon (blobs et
@@ -471,14 +475,128 @@ que le partage n'existe plus, B l'oublie.
 
 **Ce que chacun voit.** A et B ne voient ni les noms ni le contenu (chiffrés par l'appareil de
 Camille, ouverts par celui de Dominique). B apprend que tel compte d'A partage quelque chose avec
-tel compte de B, la taille et les heures de lecture : c'est la même chose qu'un courrier fédéré lui
-apprend.
+tel compte de B, la taille et les heures de lecture ; pour un dossier, combien d'éléments il contient
+et comment ils sont rangés ; et l'historique : dates, tailles, et qui a envoyé chaque version (nom et
+adresse fédérée, y compris les membres d'autres serveurs). Un membre d'A inscrit sous une adresse
+personnelle n'est désigné que par son nom.
 
-**Limites de la première version.**
-- Lecture seule : Dominique lit et télécharge ; elle n'écrit pas dans un dossier d'A. Un partage
-  « écriture » vers un autre serveur est refusé avec une phrase qui le dit.
+**Limites.**
+- Lecture seule par défaut ; modifier demande l'accord du propriétaire (L9).
 - Pas de lien de partage relayé : un lien (L3) se lit déjà depuis n'importe où, sans compte.
-- L'app Android ne montre pas encore les éléments distants.
+- L'app Android montre les éléments distants en lecture seule, même avec le droit de modifier.
+
+### L9. Modifier un fichier partagé depuis un autre serveur
+
+Camille peut donner à Dominique la **modification**, personne par personne, et la retirer. Le
+fichier ne bouge pas d'A. Première étape : **renommer** un élément, **remplacer** le contenu d'un
+fichier (une version de plus), consulter l'historique et y revenir. Ajouter dans un dossier partagé :
+L10. Supprimer : L11.
+
+**Qui décide.** A, à chaque appel, paquets compris (`accesDistant(…, 'ecriture')`). Retirer le droit,
+ou le ramener à la lecture, arrête les envois en cours de cette personne et rend leur place.
+
+**La place** est prise sur le quota du propriétaire ; l'auteur de la version reste la personne, avec
+son adresse complète. Quota plein : Dominique lit que le propriétaire n'a plus assez de place.
+
+**Deux modifications à la fois.** L'appareil dit de quelle version il part (`versionBase`) ; si une
+autre l'a remplacée, A refuse (409 `conflit`, avec l'auteur) à l'ouverture de l'envoi comme à la
+publication. La personne choisit : renoncer, ou envoyer quand même, et seul le dernier paquet
+repart. L'autre version reste dans l'historique (10 gardées ; quand il faut en retirer, c'est la plus
+ancienne de la personne qui en a le plus, et la dernière de chacun reste). Même chose pour un nom (`base` = le
+`metaIv` vu, 409 `conflit_nom`). Le contrôle vaut aussi entre membres d'un même serveur. Une
+application plus ancienne n'envoie pas ces champs : rien n'est alors vérifié, comme avant.
+
+**Le contenu traverse B sans y être écrit** : un paquet (~16 Mo) est lu en mémoire, signé, envoyé à
+A, oublié. Huit au plus à la fois, deux par personne (six à la réception, chez A, deux par serveur, et
+seulement si ce serveur a un envoi ouvert) ; au-delà, 429, et l'appareil attend. Une
+coupure reprend à la position confirmée par A, un jour durant.
+
+| Sens | Chemin | Ce qu'il porte |
+|------|--------|----------------|
+| B → A | `/v1/fichiers/renommer` | nouveau nom chiffré, nom de départ |
+| B → A | `/v1/fichiers/versions`, `/restaurer` | l'historique ; y revenir |
+| B → A | `/v1/fichiers/envois`, `/envoi/ouvrir`, `/envoi/etat`, `/envoi/abandonner` | la session d'envoi |
+| B → A | `/v1/fichiers/paquet` | une ligne JSON, puis les octets chiffrés |
+
+**Serveurs plus anciens.** `/.well-known/comet` annonce `capacites: ["fichiers-ecriture"]`. Sans elle,
+A refuse de donner la modification en l'expliquant, et la lecture continue.
+
+**Ce que cela suppose.** Camille fait confiance à B pour dire qui est Dominique, comme pour un
+courrier. B ne peut pas fabriquer un contenu lisible (il n'a pas la clé), mais il pourrait envoyer au
+nom de Dominique des octets illisibles ou remettre une ancienne version : l'historique permet d'en
+revenir. L'historique montre à Dominique l'adresse des autres auteurs, comme à un membre d'A.
+
+**Ce qu'un serveur malveillant ne peut pas faire** (`revue-fichiers-entre-serveurs.test.js`) : agir pour
+une personne qui n'est pas à lui, rejouer ou détourner une requête, choisir le sel d'un envoi,
+effacer l'historique d'un autre, retenir nos files ou nos places par des réponses très lentes,
+remplir à lui seul les partages, les éléments ou l'espace d'un compte. Ses messages d'erreur sont
+montrés comme les siens. Ramener quelqu'un à la lecture ne demande rien à son serveur.
+
+**Ce qu'il peut encore faire** : montrer une version ancienne comme la dernière (rien ne lie un contenu
+à son rang). Pour la clé d'un partage, voir L12.
+
+### L10. Ajouter dans un dossier partagé depuis un autre serveur
+
+Avec la modification sur un **dossier**, Dominique y crée des sous-dossiers et y dépose des
+fichiers. Ce qu'elle y range est **à Camille**, comme la place occupée ; retirer le partage ne retire
+rien de ce qui a été déposé. La clé du nouvel élément est enveloppée par l'appareil de Dominique
+sous celle du dossier : rien de neuf côté clés, et tous ceux qui voient le dossier l'ouvrent.
+
+- `/v1/fichiers/creer` (dossier, ou fichier encore vide ; le contenu suit par une session d'envoi),
+  `/v1/fichiers/envois-dossier` (ses envois inachevés ici, pour les reprendre en redéposant le
+  fichier), `/v1/fichiers/retirer-vide`.
+- **Retirer un fichier vide** : un envoi refusé ou abandonné laisse un fichier sans contenu. Qui l'a
+  créé peut le retirer, tant que personne n'y a rien envoyé ; c'est le seul effacement permis sans
+  être propriétaire. Vaut aussi entre membres d'un même serveur.
+- **Beaucoup de fichiers d'un coup** : ces appels ont leur propre débit (4 × le débit réglé, 2 × pour
+  les paquets), à côté du courrier. Au-delà, 429 `debit`, et l'appareil attend puis recommence.
+- `ajout: true` dans la réponse de `/v1/fichiers/dossier` dit que le serveur du propriétaire sait
+  recevoir des éléments. Sans lui (serveur resté à L9), l'écran propose seulement de modifier.
+
+### L11. Jeter ce que contient un dossier partagé
+
+Avec la modification sur un dossier, un membre (d'ici ou d'un autre serveur) met à la corbeille ce
+qu'il contient. C'est toujours la corbeille du **propriétaire**, qui seul y voit l'élément, le
+restaure ou l'efface. L'élément partagé lui-même ne se jette pas : on cesse seulement de le voir.
+
+- **Rien ne disparaît en silence.** La corbeille s'efface au bout de 30 jours ; le propriétaire voit
+  donc sur l'onglet combien d'éléments d'autres y ont mis (`jetesParAutres`), et par qui.
+- **Un fichier modifié entre-temps n'est pas jeté** (`versionBase`, 409 `conflit`).
+- `/v1/fichiers/jeter` ; `suppression: true` dans la réponse de `/v1/fichiers/dossier` dit que le
+  serveur du propriétaire sait le faire. Sans lui, le bouton n'apparaît pas.
+
+### L12. Partages signés par leur propriétaire
+
+La clé d'un élément partagé est enveloppée pour la clé publique du membre. Un serveur sait donc en
+fabriquer une autre, l'envelopper de même et lire ce que le membre ajoutera ensuite au dossier.
+L'appareil du propriétaire signe l'empreinte de la vraie clé (`crymios-partage-v1`, identifiant, type,
+SHA-256 de la clé) avec l'identité qui signe déjà ses messages. Les serveurs la transportent sans la
+vérifier.
+
+Celui qui reçoit (`client/src/partages-signes.js`) :
+- compare l'identité à celle que l'appareil retient pour cette adresse, ou, au premier contact, à celle
+  qu'atteste le serveur du propriétaire (`signature2` obligatoire : sans elle, rien n'est prouvé) et qui a certifié sa clé de chiffrement ; puis la retient ;
+- retient l'empreinte de la clé. Une autre clé, plus tard, sans signature valable : **partage bloqué**,
+  avec la raison ;
+- sans signature du tout (application ou serveur plus ancien) : « non signé », et une question avant
+  d'y écrire quoi que ce soit.
+
+Un partage d'avant la signature la reçoit quand son propriétaire rouvre la fenêtre « Partager ».
+
+**Limite.** Au tout premier contact, l'identité vient du serveur du propriétaire : s'il ment dès ce
+moment, seule la comparaison du numéro de sécurité le montre. C'est la même limite que pour le courrier.
+Le droit (lecture, modification) n'est pas signé : le serveur du propriétaire l'applique.
+
+### L13. La clé de ses propres éléments
+
+À la racine, la clé d'un élément est enveloppée pour la clé publique du compte : le serveur sait en
+envelopper une à lui, et lirait ce qu'on déposerait ensuite dans le dossier. La clé d'un élément ne change
+jamais. L'appareil en retient donc l'empreinte (`client/src/cles-retenues.js`) quand il crée l'élément, le
+range à la racine ou le voit pour la première fois ; une autre clé, plus tard, bloque l'élément.
+
+**Limite.** Un appareil neuf fait confiance à la première clé vue. Il refuse seulement celle sous laquelle
+le nom ne s'ouvre pas. Dans un dossier, la clé est scellée sous celle du dossier : le serveur ne peut pas la
+remplacer.
 
 ## Ordre de marche
 

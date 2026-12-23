@@ -15,17 +15,19 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
+# Deux étapes séparées : les dépendances et les tests exécutent du code tiers, ils n'ont donc
+# jamais le droit de publier (id-token). Le second travail ne fait que publier le paquet déjà
+# construit, sans rien installer. Actions épinglées par empreinte.
 jobs:
-  publier:
+  construire:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
@@ -50,7 +52,31 @@ jobs:
       - name: L'essayer comme un utilisateur
         run: node scripts/essai-paquet-npm.mjs dist-npm
 
+      - name: Garder le paquet construit
+        run: npm pack ./dist-npm --pack-destination "$RUNNER_TEMP" && mv "$RUNNER_TEMP"/*.tgz paquet.tgz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: paquet
+          path: paquet.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publier:
+    needs: construire
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: paquet
       - name: Publier
-        run: npm publish dist-npm --provenance --access public
+        run: npm publish ./paquet.tgz --ignore-scripts --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

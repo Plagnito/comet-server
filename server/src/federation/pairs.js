@@ -83,9 +83,21 @@ export async function decouvrir(domaine, { forcer = false } = {}) {
   if (!api || api.origin !== origine) throw new ErreurFederation(`Adresse de livraison de ${domaine} hors de son hôte.`, 'document', 502);
   // La chaîne publiée ne vaut rien en soi : chaque étape est vérifiée quand on s'en sert.
   const chaine = Array.isArray(doc.chaine) ? doc.chaine.slice(-ROTATIONS_MAX) : [];
-  const propre = { domaine, cle: doc.cle, api: api.href.replace(/\/+$/, ''), rotation: doc.rotation || null, chaine, autoriserPrive };
+  const capacites = Array.isArray(doc.capacites) ? doc.capacites.filter((c) => typeof c === 'string').slice(0, 50) : [];
+  const propre = { domaine, capacites, cle: doc.cle, api: api.href.replace(/\/+$/, ''), rotation: doc.rotation || null, chaine, autoriserPrive };
   cacheDoc.set(domaine, { doc: propre, quand: Date.now() });
   return propre;
+}
+
+/**
+ * Le serveur `domaine` annonce-t-il cette capacité ? Un serveur plus ancien n'en annonce aucune.
+ * Un « non » lu en cache est relu une fois : il vient peut-être de se mettre à jour.
+ */
+export async function saitFaire(domaine, capacite) {
+  const refus = refusPolitique(domaine);
+  if (refus) throw new ErreurFederation(refus, 'bloque', 403);
+  if ((await decouvrir(domaine)).capacites.includes(capacite)) return true;
+  return (await decouvrir(domaine, { forcer: true })).capacites.includes(capacite);
 }
 
 // ── Politique ───────────────────────────────────────────────────────────────
@@ -159,10 +171,11 @@ export async function etablir(domaine, { forcer = false } = {}) {
 }
 
 // ── Appel signé vers un autre serveur ───────────────────────────────────────
-export async function appelSigne(domaine, chemin, objet, { reponseMax, delai, flux = false } = {}) {
+export async function appelSigne(domaine, chemin, objet, { reponseMax, delai, delaiTotal, flux = false } = {}) {
   const local = domaineLocal();
   const cible = await etablir(domaine);
-  const corps = Buffer.from(JSON.stringify(objet));
+  const binaire = Buffer.isBuffer(objet);
+  const corps = binaire ? objet : Buffer.from(JSON.stringify(objet));
   const date = new Date().toISOString();
   const nonce = nouveauNonce();
   const digest = digestDe(corps);
@@ -172,10 +185,11 @@ export async function appelSigne(domaine, chemin, objet, { reponseMax, delai, fl
     autoriserPrive: cible.autoriserPrive,
     ...(reponseMax ? { reponseMax } : {}),
     ...(delai ? { delai } : {}),
+    ...(delaiTotal ? { delaiTotal } : {}),
     flux,
     corps,
     entetes: {
-      'content-type': 'application/json',
+      'content-type': binaire ? 'application/octet-stream' : 'application/json',
       accept: 'application/json',
       'comet-emetteur': local,
       'comet-date': date,
@@ -185,16 +199,16 @@ export async function appelSigne(domaine, chemin, objet, { reponseMax, delai, fl
     },
   });
   if (flux) return rep;
-  return { statut: rep.statut, json: lireJson(rep) };
+  return { statut: rep.statut, json: lireJson(rep), corps: rep.corps };
 }
 
 // ── Vérification d'une requête entrante ─────────────────────────────────────
 const debit = new Map(); // émetteur → horodatages (ms) de la dernière minute
 
-function prendreJeton(emetteur) {
+function prendreJeton(emetteur, facteur = 1) {
   const maintenant = Date.now();
   const t = (debit.get(emetteur) || []).filter((x) => maintenant - x < 60_000);
-  if (t.length >= debitParMinute()) { debit.set(emetteur, t); return false; }
+  if (t.length >= debitParMinute() * facteur) { debit.set(emetteur, t); return false; }
   t.push(maintenant); debit.set(emetteur, t);
   return true;
 }
@@ -212,7 +226,26 @@ function retenirNonce(emetteur, nonce) {
  * Ordre : du moins coûteux au plus coûteux, et rien n'est écrit tant que la signature
  * n'est pas prouvée (un inconnu ne doit pas pouvoir remplir la table des nonces).
  */
-export async function verifierRequete({ methode, chemin, entetes, corps }) {
+// Débits à part, à côté du courrier : déposer un dossier de photos fait plusieurs appels par
+// fichier, l'ouvrir aussi, et rien de cela ne doit attendre derrière les messages ni les retarder.
+// Multiples du débit réglé.
+const SEAUX = { modifications: 4, lectures: 4, paquets: 2, agenda: 2 };
+export const verifierRequete = async (r) => (await controler(r, { avecCorps: true, seau: r.seau })).emetteur;
+
+/**
+ * Le même contrôle AVANT d'avoir lu le corps (gros paquets : un inconnu ne doit pas pouvoir nous
+ * faire garder 20 Mo en mémoire). La signature couvre l'empreinte annoncée ; `corpsConforme` doit
+ * encore être appelé sur le corps lu. Ces paquets ont leur propre débit, à côté du courrier.
+ */
+export async function verifierAvantCorps(r) {
+  const { emetteur, digest } = await controler(r, { avecCorps: false, seau: 'paquets' });
+  return {
+    emetteur,
+    corpsConforme(corps) { if (!digestCorrespond(corps, digest)) throw new ErreurFederation('Le corps ne correspond pas à son empreinte.', 'digest', 401); },
+  };
+}
+
+async function controler({ methode, chemin, entetes, corps }, { avecCorps, seau }) {
   const h = (n) => String(entetes[n] || '');
   const emetteur = h('comet-emetteur').toLowerCase();
   const date = h('comet-date');
@@ -228,7 +261,7 @@ export async function verifierRequete({ methode, chemin, entetes, corps }) {
   if (!Number.isFinite(t) || Math.abs(Date.now() - t) > LIMITES.derive) throw new ErreurFederation('Date hors de la fenêtre admise (horloge ou rejeu).', 'date', 401);
   const refus = refusPolitique(emetteur);
   if (refus) throw new ErreurFederation(refus, 'bloque', 403);
-  if (!digestCorrespond(corps, digest)) throw new ErreurFederation('Le corps ne correspond pas à son empreinte.', 'digest', 401);
+  if (avecCorps && !digestCorrespond(corps, digest)) throw new ErreurFederation('Le corps ne correspond pas à son empreinte.', 'digest', 401);
 
   const texte = chaineCanonique({ methode, hote: local, chemin, emetteur, date, nonce, digest });
   let cle = await etablir(emetteur);
@@ -238,9 +271,9 @@ export async function verifierRequete({ methode, chemin, entetes, corps }) {
     if (!verifier(cle.cle, texte, signature)) throw new ErreurFederation('Signature invalide.', 'signature', 401);
   }
   if (!retenirNonce(emetteur, nonce)) throw new ErreurFederation('Requête déjà reçue (rejeu).', 'rejeu', 409);
-  if (!prendreJeton(emetteur)) throw new ErreurFederation('Trop de requêtes de ce serveur.', 'debit', 429);
+  if (!(seau ? prendreJeton(`${emetteur} ${seau}`, SEAUX[seau]) : prendreJeton(emetteur))) throw new ErreurFederation('Trop de requêtes de ce serveur.', 'debit', 429);
   db.prepare("UPDATE federation_pairs SET vu_dernier = datetime('now') WHERE domaine = ?").run(emetteur);
-  return emetteur;
+  return { emetteur, digest };
 }
 
 // Document publié à /.well-known/comet.
@@ -254,5 +287,7 @@ export function documentPublic(baseUrl) {
     api: `${baseUrl}/api/federation/v1`,
     rotation: id.rotation,
     chaine: chaineDeRotation(),
+    // Ce qu'un serveur plus ancien ne sait pas faire (absent chez lui).
+    capacites: ['fichiers-ecriture', 'agenda'],
   };
 }

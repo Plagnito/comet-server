@@ -3,7 +3,7 @@
 // coupe à volonté. Ce qui compte : une coupure ne perd que le paquet en cours, rien ne se publie
 // avant le dernier octet, un fichier redéposé reprend son envoi, la place réservée est rendue à
 // l'abandon, et une lecture coupée reprend sur la MÊME version.
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi, afterEach } from 'vitest';
 import request from 'supertest';
 import http from 'node:http';
 import { mkdtempSync, mkdirSync, existsSync, statSync, rmSync } from 'node:fs';
@@ -22,9 +22,11 @@ delete process.env.COMET_VOLUMES;
 
 let app;
 let jeton = null;
+let retouche = null;            // un test change ce que le serveur répond : (methode, chemin, json)
 const appel = (m) => async (chemin, corps) => {
   const r = await request(app)[m](`/api${chemin}`).set('Authorization', `Bearer ${jeton}`).send(corps);
   if (r.status >= 400) throw Object.assign(new Error(r.body?.error || String(r.status)), { status: r.status, code: r.body?.code });
+  retouche?.(m, chemin, r.body);
   return r.body;
 };
 vi.mock('../../client/src/api.js', () => ({
@@ -93,6 +95,7 @@ beforeAll(async () => {
   alice = await compte('alice'); bob = await compte('bob');
   moiAlice = { email: alice.email, publicKey: alice.publicKey };
 });
+afterEach(() => { reseau = null; retouche = null; });
 afterAll(() => { jeton = null; reseau = null; rmSync(racine, { recursive: true, force: true }); });
 
 // Un fichier vide (nœud créé, sans contenu) et la session d'envoi qu'on lui ouvre à la main.
@@ -242,7 +245,7 @@ describe('reprendre', () => {
     expect(e.recu).toBe(PAQUET);
     // Après un rechargement, l'appareil ne sait plus rien : la liste des envois lui rend tout.
     const enAttente = await F.listerEnvois({ privateKey: alice.privee });
-    expect(enAttente.map((x) => x.origine)).toEqual([{ nom: 'reprise.bin', taille: contenu.length, modifie: 1_700_000_000_000 }]);
+    expect(enAttente.map((x) => x.origine)).toEqual([{ nom: 'reprise.bin', taille: contenu.length, modifie: 1_700_000_000_000, sel: enAttente[0].chiffrement.sel, tranche: T }]);
 
     // Même nom, même taille, autre date : c'est un autre fichier, il ne reprend pas.
     const autre = await F.televerser(fichier('reprise.bin', octets(9 * T + 1, 6), 1_700_000_000_001), { moi: moiAlice, privateKey: alice.privee, ...rapide });
@@ -270,6 +273,135 @@ describe('reprendre', () => {
   });
 });
 
+describe('ne pas confondre les envois', () => {
+  it('un remplacement interrompu n’est pas repris par l’ajout du même fichier', async () => {
+    const lea = await compte('lea'); en(lea);
+    const moi = { email: lea.email, publicKey: lea.publicKey };
+    const n = await F.televerser(fichier('contrat.txt', Buffer.from('v1')), { moi });
+    const f = fichier('avenant.bin', octets(3 * T));
+    reseau = async (url, o, suite) => { if (o.method === 'PUT') throw coupure(); return suite(url, o); };
+    await F.remplacerContenu(n, f, { ...rapide, patience: 0 }).catch(() => null);
+    reseau = null;
+    expect(envoisDe(lea)).toHaveLength(1);
+    const neuf = await F.televerser(f, { moi, privateKey: lea.privee, ...rapide });
+    expect(neuf.repris ?? false).toBe(false);
+    expect(neuf.id).not.toBe(n.id);
+    await memes(await F.lireContenu(n), Buffer.from('v1'));
+  });
+
+  it('un envoi disparu en route ne laisse pas de fichier vide', async () => {
+    const lea = await compte('lea2'); en(lea);
+    reseau = async (url, o, suite) => {
+      if (o.method === 'PUT') for (const e of envoisDe(lea)) await brut(lea, 'delete', `/envois/${e.id}`);
+      return suite(url, o);
+    };
+    await expect(F.televerser(fichier('perdu.bin', octets(T)), { moi: { email: lea.email, publicKey: lea.publicKey }, ...rapide, patience: 0 })).rejects.toThrow();
+    reseau = null;
+    expect((await brut(lea, 'get', '/')).body.noeuds).toEqual([]);
+  });
+
+  it('trop d’envois inachevés : un code, pas seulement une phrase', async () => {
+    const lea = await compte('lea3');
+    for (let i = 0; i < 10; i += 1) await sessionBrute(lea, 10);
+    const { noeud } = await (await import('../../client/src/api.js')).api.post('/fichiers/noeuds', { type: 'fichier', parent: null, meta: 'AAAA', metaIv: 'AAAA', cle: 'AAAA' });
+    const r = await brut(lea, 'post', `/noeuds/${noeud.id}/envois`).send({ taille: 100, chiffrement: { v: 1, sel: 'AAAAAAAAAAAAAAAAAAAAAA==', tranche: T } });
+    expect([r.status, r.body.code]).toEqual([429, 'envois_max']);
+  });
+});
+
+describe('un serveur qui ment', () => {
+  // Change la réponse du vrai serveur aux envois ouverts (post) ou listés (get).
+  const mentir = (methode, changer) => { retouche = (m, chemin, json) => { if (m === methode && /\/envois$/.test(chemin)) changer(json); }; };
+  let eve; let moiEve; // un compte à part : ces envois restent ouverts exprès
+  beforeAll(async () => { eve = await compte('eve'); moiEve = { email: eve.email, publicKey: eve.publicKey }; });
+  afterEach(async () => { for (const e of envoisDe(eve)) await brut(eve, 'delete', `/envois/${e.id}`); });
+  const partis = () => journal.filter((j) => j.method === 'PUT' && j.url.includes('/envois/')).length;
+
+  // Même clé, même sel, même compteur : le « ou exclusif » de deux versions chiffrées serait celui
+  // des deux textes. Le serveur connaît le sel de l'ancienne ; il ne doit jamais pouvoir l'imposer.
+  it('ne fait pas chiffrer avec le sel d’une ancienne version, ni à l’ouverture, ni à la reprise', async () => {
+    en(eve);
+    const n = await F.televerser(fichier('v1.txt', Buffer.from('ancien')), { moi: moiEve });
+    const ancien = JSON.parse(db.prepare('SELECT chiffrement FROM fichiers_versions WHERE noeud_id = ?').get(n.id).chiffrement);
+    for (const plus of [{ sel: ancien.sel }, { tranche: 2 * T }]) {
+      const avant = partis();
+      mentir('post', (j) => { Object.assign(j.envoi.chiffrement, plus); });
+      await expect(F.envoyerContenu(n, fichier('v2.txt', octets(100)), rapide)).rejects.toThrow('ne correspond pas');
+      expect(partis()).toBe(avant); // rien n'est parti, pas même un octet
+    }
+    // Reprise : l'envoi interrompu est le bon, seul son sel est échangé.
+    const v2 = fichier('v2.txt', octets(3 * T));
+    reseau = async (url, o, suite) => { if (o.method === 'PUT') throw coupure(); return suite(url, o); };
+    await F.remplacerContenu(n, v2, { ...rapide, patience: 0 }).catch(() => null);
+    reseau = null;
+    const avant = partis();
+    mentir('get', (j) => { for (const e of j.envois) e.chiffrement.sel = ancien.sel; });
+    await expect(F.remplacerContenu(n, v2, { ...rapide, confirmer: () => true })).rejects.toThrow('ne correspond pas');
+    expect(partis()).toBe(avant);
+    retouche = null;
+    await F.remplacerContenu(n, v2, { ...rapide, confirmer: () => true });
+    await memes(await F.lireContenu(n), Buffer.from(await v2.arrayBuffer()));
+  });
+
+  it('un envoi ouvert avant que le sel soit scellé n’est pas repris : il est recommencé', async () => {
+    en(eve);
+    const n = await F.televerser(fichier('v1.txt', Buffer.from('ancien')), { moi: moiEve });
+    const { envoi } = (await brut(eve, 'post', `/noeuds/${n.id}/envois`)
+      .send({ taille: F.tailleChiffree(5, T), chiffrement: { v: 1, sel: 'AAAAAAAAAAAAAAAAAAAAAA==', tranche: T } }).expect(201)).body;
+    await expect(F.envoyerContenu(n, Buffer.from('coucou'.slice(0, 5)), { ...rapide, reprise: envoi })).rejects.toThrow('ne correspond pas');
+  });
+
+  it('ne fait pas chiffrer hors du fichier (position négative, géante ou absente)', async () => {
+    en(eve);
+    const n = await F.televerser(fichier('v1.txt', Buffer.from('ancien')), { moi: moiEve });
+    for (const recu of [-(T + 16), 2 ** 32 * (T + 16), 1, '0', null, 2 * (T + 16)]) {
+      const avant = partis();
+      mentir('post', (j) => { j.envoi.recu = recu; });
+      await expect(F.envoyerContenu(n, fichier('v2.txt', octets(T + 10)), rapide), String(recu)).rejects.toThrow('incohérente');
+      expect(partis()).toBe(avant);
+    }
+  });
+
+  it('ne fait pas tourner l’appareil sans fin : ni « position » répété, ni accusé qui n’avance pas', async () => {
+    en(eve);
+    const n = await F.televerser(fichier('v1.txt', Buffer.from('ancien')), { moi: moiEve });
+    for (const reponse of [() => [409, { error: 'x', code: 'position', recu: 0 }], (i) => [409, { error: 'x', code: 'position', recu: (i % 2) * (T + 16) }], () => [200, { recu: 0 }]]) {
+      let i = 0;
+      reseau = async (url, o, suite) => {
+        if (o.method !== 'PUT') return suite(url, o);
+        const [status, json] = reponse(i += 1);
+        return new Response(JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json' } });
+      };
+      const e = await F.envoyerContenu(n, fichier('v2.txt', octets(6 * T)), { ...rapide, patience: 200, pause: 20 }).catch((x) => x);
+      expect(e).toBeInstanceOf(Error);
+      expect(e.reprenable, e.message).toBe(true);
+      expect(i).toBeLessThan(15);
+    }
+  });
+
+  it('ne montre pas un fichier vide, et ne remplit pas la mémoire', async () => {
+    en(eve);
+    const cle = F.nouvelleCle();
+    const { corps, chiffrement } = await F.chiffrerContenu(new Blob(['Contenu réel']), cle);
+    const vrai = new Uint8Array(await corps.arrayBuffer());
+    const lire = async (chif, total = vrai.length) => {
+      const recus = []; let servis = 0;
+      const body = new ReadableStream({
+        start(c) { c.enqueue(vrai); },
+        pull(c) { servis += 1; if (servis > 64) c.close(); else c.enqueue(new Uint8Array(1024 * 1024)); },
+      });
+      const headers = new Headers({ 'X-Chiffrement': JSON.stringify(chif), 'Content-Range': `bytes 0-1/${total}` });
+      const e = await F.lireEnFlux({ ouvrir: async () => ({ status: 206, body, headers }), cle, ecrire: (o) => { recus.push(...o); }, essais: 0 }).catch((x) => x);
+      expect(servis).toBeLessThan(20);
+      return e?.message || Buffer.from(recus).toString();
+    };
+    expect(await lire(chiffrement)).toBe('Contenu réel');
+    for (const tranche of ['x', -100, null, {}, 0, 1.5]) expect(await lire({ ...chiffrement, tranche }), String(tranche)).toContain('altéré');
+    expect(await lire({ ...chiffrement, tranche: 2 ** 40 }, 2 ** 40)).toContain('altéré');
+    for (const sel of [undefined, '', 'AAAA', 5, '***']) expect(await lire({ ...chiffrement, sel }), String(sel)).toContain('altéré');
+  });
+});
+
 describe('abandon et ménage', () => {
   it('abandonner rend la place et efface le fichier partiel', async () => {
     const avant = await utilise(alice);
@@ -282,6 +414,19 @@ describe('abandon et ménage', () => {
     expect(await utilise(alice)).toBe(avant);
     expect(existsSync(`${blobPath(transfert)}.part`)).toBe(false);
     expect(db.prepare('SELECT id FROM fichiers_noeuds WHERE id = ?').get(noeud.id)).toBeUndefined();
+  });
+
+  it('une place réservée dont la session n’existe plus est rendue au ménage', async () => {
+    const avant = await utilise(alice);
+    const { envoi } = await sessionBrute(alice, 4 * T);
+    const { transfer_id: t } = db.prepare('SELECT transfer_id FROM fichiers_envois WHERE id = ?').get(envoi.id);
+    db.prepare('DELETE FROM fichiers_envois WHERE id = ?').run(envoi.id); // arrêt entre deux écritures
+    balayerFichiers();
+    expect(db.prepare('SELECT 1 FROM attachment_storage WHERE transfer_id = ?').get(t)).toBeTruthy(); // trop récent
+    db.prepare("UPDATE attachment_storage SET created_at = datetime('now', '-2 days') WHERE transfer_id = ?").run(t);
+    balayerFichiers();
+    expect(existsSync(`${blobPath(t)}.part`)).toBe(false);
+    expect(await utilise(alice)).toBe(avant);
   });
 
   it('un envoi sans nouvelles depuis un jour est abandonné ; un fichier effacé emporte son envoi', async () => {
@@ -364,5 +509,24 @@ describe('lire en flux', () => {
     const court = await F.televerser(fichier('court.bin', octets(T)), { moi: moiAlice, ...rapide });
     await expect(F.lireContenu(court, { pause: 1 })).rejects.toThrow(/altéré ou incomplet/);
     reseau = null;
+  });
+});
+
+describe('places pour les paquets entre serveurs', () => {
+  it('une personne lente n’arrête pas les autres, et sa place est rendue même après un échec', async () => {
+    const { placesLimitees } = await import('../src/federation/fichiers-ecriture.js');
+    const places = placesLimitees(3, 2);
+    const refus = () => new Error('occupé');
+    const fins = [];
+    const lent = (qui) => places(qui, () => new Promise((ok, non) => fins.push({ ok, non })), refus);
+    const a1 = lent('a'); const a2 = lent('a');
+    await expect(lent('a')).rejects.toThrow('occupé');   // deux au plus par personne
+    const b = lent('b');
+    await expect(lent('c')).rejects.toThrow('occupé');   // plein
+    fins[0].non(new Error('coupé'));
+    await expect(a1).rejects.toThrow('coupé');
+    await expect(places('c', async () => 'passe', refus)).resolves.toBe('passe');
+    fins[1].ok(); fins[2].ok();
+    await Promise.all([a2, b]);
   });
 });

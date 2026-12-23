@@ -25,7 +25,7 @@ export function texteConsentementAgent({ canal, nbMessages, hote }) {
     + tr("le temps du traitement (le serveur les efface ensuite). Les autres membres n'ont pas donné leur accord.");
 }
 import { api } from './api.js';
-import { tr } from './i18n.js';
+import { tr, trServeur } from './i18n.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -52,7 +52,7 @@ export async function runAgent({ request, transcript = [], contextSize = 50 }) {
     await sleep(1500);
     const r = await api.get(`/assistant/job/${job.id}`);
     if (r.job.status === 'done') return parseAgent(r.job.answer);
-    if (r.job.status === 'error') throw new Error(r.job.error || r.job.answer || tr("Erreur de l'IA"));
+    if (r.job.status === 'error') throw new Error(trServeur(r.job.error) || r.job.answer || tr("Erreur de l'IA"));
   }
   throw new Error(tr("Délai dépassé — le connecteur IA répond-il ?"));
 }

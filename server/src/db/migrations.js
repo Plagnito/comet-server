@@ -64,6 +64,7 @@ ensureColumn('tasks', 'parent_id', 'INTEGER');
 ensureColumn('contacts', 'labels', 'TEXT');
 ensureColumn('events', 'reminder_minutes', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('events', 'reminder_sent', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('events', 'reminder_fait', 'TEXT'); // événement répété : début de la dernière occurrence rappelée
 ensureColumn('events', 'is_conference', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('events', 'room_id', 'INTEGER REFERENCES rooms(id) ON DELETE SET NULL');
 ensureColumn('events', 'recurrence', 'TEXT');
@@ -270,6 +271,17 @@ ensureColumn('channels', 'org_id', 'INTEGER');
 ensureColumn('channels', 'kind', "TEXT NOT NULL DEFAULT 'channel'"); // 'channel' | 'general'
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_general ON channels(org_id) WHERE kind = 'general';");
 db.exec('CREATE INDEX IF NOT EXISTS idx_channels_org ON channels(org_id);');
+// La clé d'un salon n'existe que chez ses membres. Le dernier à partir la garde (sans accès : voir
+// isMember) : sinon une appartenance perdue un instant puis rendue fermerait le salon pour toujours.
+const RESTE_UN_DETENTEUR = `EXISTS (SELECT 1 FROM channel_members x JOIN users ux ON ux.id = x.user_id JOIN channels cx ON cx.id = x.channel_id
+  WHERE x.channel_id = channel_members.channel_id AND x.user_id <> channel_members.user_id AND ux.org_id = cx.org_id)`;
+// Quitter une organisation (départ, retrait, changement, par n'importe quel chemin) fait quitter ses
+// salons (F-237ADF) ; ceux qui en étaient partis avant ce déclencheur en sortent maintenant.
+db.exec(`CREATE TRIGGER IF NOT EXISTS depart_org_quitte_salons
+  AFTER UPDATE OF org_id ON users WHEN OLD.org_id IS NOT NULL AND NEW.org_id IS NOT OLD.org_id
+  BEGIN DELETE FROM channel_members WHERE user_id = NEW.id AND channel_id IN (SELECT id FROM channels WHERE org_id = OLD.org_id) AND ${RESTE_UN_DETENTEUR}; END`);
+db.exec(`DELETE FROM channel_members WHERE EXISTS (SELECT 1 FROM channels c JOIN users u ON u.id = channel_members.user_id
+  WHERE c.id = channel_members.channel_id AND c.org_id IS NOT NULL AND u.org_id IS NOT c.org_id) AND ${RESTE_UN_DETENTEUR}`);
 
 // ── Mode Gestion : espaces de projet, OKR, suivi du temps ───────────────────
 db.exec(`
@@ -373,6 +385,12 @@ ensureColumn('messages', 'ext_message_id', 'TEXT');
 // contenu. `archive_octets` garde son poids : le quota continue de le compter sans relire le disque.
 ensureColumn('messages', 'archive_volume', 'TEXT');
 ensureColumn('messages', 'archive_octets', 'INTEGER');
+// Effacer un message auquel on a répondu : la réponse perd son lien, elle ne bloque pas l'effacement.
+// Sans cela, un message éphémère avec réponse faisait échouer la purge, au démarrage comme ensuite,
+// et le serveur s'arrêtait à chaque fois.
+db.exec('CREATE INDEX IF NOT EXISTS idx_messages_reponse ON messages(in_reply_to) WHERE in_reply_to IS NOT NULL');
+db.exec(`CREATE TRIGGER IF NOT EXISTS message_efface_delie_reponses BEFORE DELETE ON messages
+  BEGIN UPDATE messages SET in_reply_to = NULL WHERE in_reply_to = OLD.id; END`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_messages_archive ON messages(archive_volume) WHERE archive_volume IS NOT NULL');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_ext_msgid ON messages(ext_message_id) WHERE ext_message_id IS NOT NULL');
 

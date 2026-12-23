@@ -38,8 +38,10 @@ function admissible(ip, protocole, autoriserPrive) {
  * @returns {Promise<{ statut: number, entetes: object, corps: Buffer }>}  ou, avec `flux`,
  *   { statut, entetes, flux } : la réponse se lit en flux (contenu d'un fichier partagé), sans
  *   plafond de taille ; le délai s'applique alors à chaque silence de la connexion.
+ * `delaiTotal` : au plus ce temps entre la fin de notre envoi et la fin de la réponse (hors flux).
+ * Sans lui, un serveur qui répond un octet par seconde nous retiendrait sans fin.
  */
-export function appeler(url, { methode = 'GET', entetes = {}, corps = null, autoriserPrive = false, reponseMax = LIMITES.reponseMax, delai = LIMITES.delai, flux = false } = {}) {
+export function appeler(url, { methode = 'GET', entetes = {}, corps = null, autoriserPrive = false, reponseMax = LIMITES.reponseMax, delai = LIMITES.delai, delaiTotal = delai * 1.5, flux = false } = {}) {
   let u;
   try { u = new URL(url); } catch { return Promise.reject(new ErreurReseau('adresse invalide', 'adresse')); }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return Promise.reject(new ErreurReseau('protocole refusé', 'protocole'));
@@ -68,6 +70,7 @@ export function appeler(url, { methode = 'GET', entetes = {}, corps = null, auto
 
   const mod = u.protocol === 'https:' ? https : http;
   const charge = corps == null ? null : Buffer.isBuffer(corps) ? corps : Buffer.from(String(corps));
+  let butoir = null;
   return new Promise((resolve, reject) => {
     const req = mod.request(u, {
       method: methode,
@@ -80,6 +83,7 @@ export function appeler(url, { methode = 'GET', entetes = {}, corps = null, auto
         res.resume();
         return reject(new ErreurReseau('redirection refusée', 'redirection'));
       }
+      if (flux) clearTimeout(butoir);
       if (flux) return resolve({ statut: res.statusCode, entetes: res.headers, flux: res });
       const morceaux = []; let taille = 0;
       res.on('data', (m) => {
@@ -90,11 +94,15 @@ export function appeler(url, { methode = 'GET', entetes = {}, corps = null, auto
       res.on('end', () => resolve({ statut: res.statusCode, entetes: res.headers, corps: Buffer.concat(morceaux) }));
       res.on('error', reject);
     });
+    const borner = (ms) => { clearTimeout(butoir); butoir = setTimeout(() => req.destroy(new ErreurReseau('délai dépassé', 'delai')), ms); };
+    // Notre propre envoi : une minute, plus ce qu'il faut à une ligne lente (50 Ko/s).
+    borner(60_000 + (charge ? charge.length / 50 : 0));
+    req.on('finish', () => borner(delaiTotal));
     req.on('timeout', () => req.destroy(new ErreurReseau('délai dépassé', 'delai')));
     req.on('error', (e) => reject(e instanceof ErreurReseau ? e : new ErreurReseau(e.message || String(e))));
     if (charge) req.write(charge);
     req.end();
-  });
+  }).finally(() => clearTimeout(butoir));
 }
 
 export function lireJson(reponse) {

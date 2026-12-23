@@ -605,6 +605,9 @@ export async function signerRedirection(identite, { id, de, vers }) {
   return b64(await subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texte)));
 }
 
+/** Signe un texte avec l'identité de ce compte. Au premier champ du texte de dire à quoi il sert. */
+export const signerTexte = async (identite, texte) => b64(await subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texte)));
+
 export async function certifierCle(identite, cleRsaB64) {
   return b64(await subtle.sign({ name: 'Ed25519' }, identite.privee, te.encode(texteCertificat(cleRsaB64))));
 }

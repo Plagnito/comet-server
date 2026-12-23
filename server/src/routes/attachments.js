@@ -3,7 +3,7 @@ import {
   writeFileSync, existsSync, readFileSync, unlinkSync,
   statSync, createReadStream, createWriteStream, linkSync,
 } from 'node:fs';
-import { Transform } from 'node:stream';
+import { Transform, pipeline as enchainer } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
@@ -82,6 +82,10 @@ function liberer(transferId) {
   if (n > 0) enCours.set(transferId, n); else enCours.delete(transferId);
 }
 
+// Un fichier devenu illisible (disque débranché, effacé entre-temps) coupe cette réponse : sans
+// écouteur d'erreur, il arrêtait le serveur. Un client qui raccroche fait refermer le fichier.
+export const envoyerFlux = (fichier, res) => { enchainer(fichier, res, () => { /* la réponse est déjà coupée */ }); };
+
 // Sert un blob depuis le disque en STREAM, avec support des requêtes Range (206).
 // Range = trafic pièce-à-pièce (torrent) → jamais compté. Réponse 200 complète =
 // téléchargement direct → nom de fichier + comptage (si `count`).
@@ -107,7 +111,7 @@ export function streamBlob(req, res, { path, filename, mimetype, count, transfer
     res.status(206);
     res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
     res.setHeader('Content-Length', end - start + 1);
-    return createReadStream(path, { start, end }).pipe(res);
+    return envoyerFlux(createReadStream(path, { start, end }), res);
   }
 
   // Plafond atteint, téléchargements en cours compris : même réponse qu'un transfert purgé.
@@ -123,7 +127,7 @@ export function streamBlob(req, res, { path, filename, mimetype, count, transfer
     res.on('close', () => { liberer(transferId); if (res.writableFinished || partis === total) countDownload(transferId); });
   }
   res.setHeader('Content-Length', total); // Content-Disposition déjà posé plus haut (206 comprise)
-  fichier.pipe(res);
+  envoyerFlux(fichier, res);
 }
 
 // Purge des transferts volumineux expirés (rétention). Appelée périodiquement.

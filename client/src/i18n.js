@@ -76,6 +76,28 @@ export function tr(texte, vars, balises) {
   return createElement(Fragment, null, ...morceaux);
 }
 
+// Messages du serveur (`{ error }`), toujours en français. Ceux qu'il assemble (« Le serveur
+// exemple.fr ne répond pas pour l’instant. ») ont pour clé leur texte avec {1}, {2}… à la place
+// des parties variables : on les reconnaît à leurs parties fixes. Le plus précis d'abord.
+let modeles = null;
+const echapper = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function listeModeles() {
+  return Object.keys(dico).filter((k) => /\{\d+\}/.test(k)).map((cle) => {
+    const morceaux = cle.split(/\{\d+\}/);
+    return { cle, fixe: morceaux.join('').length, re: new RegExp(`^${morceaux.map(echapper).join('([\\s\\S]+?)')}$`) };
+  }).sort((a, b) => b.fixe - a.fixe);
+}
+export function trServeur(texte) {
+  if (!dico || typeof texte !== 'string' || dico[texte]) return texte && tr(texte); // absent : à l'appelant de dire quoi afficher
+  modeles ||= listeModeles();
+  for (const { cle, re } of modeles) {
+    const m = re.exec(texte);
+    // Une partie variable est parfois elle-même un message du serveur (la cause).
+    if (m) return tr(cle, Object.fromEntries(m.slice(1).map((v, i) => [i + 1, dico[v] || v])));
+  }
+  return texte;
+}
+
 /** Locale des dates et des nombres (`toLocaleString(locale())`). */
 // Unités de taille : « Go » en français, « GB » en anglais. Les formateurs de taille
 // écrivent l'unité française et la passent ici.

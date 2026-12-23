@@ -262,6 +262,31 @@ describe('Pièces jointes — admission, intégrité et ressources', () => {
     expect(readdirSync(blobDir).filter((name) => name.endsWith('.part'))).toEqual([]);
     expect((await upload(id())).status).toBe(201);
   });
+  it('un arrêt du serveur en plein envoi ne garde pas la place pour toujours', async () => {
+    const { reserveTransfer, libererTransfertsMorts } = await import('../src/services/attachment-storage.js');
+    // Ce que laisse un arrêt brutal : une réservation et un fichier partiel que plus personne n'écrit.
+    const mort = id();
+    db.prepare("INSERT INTO attachment_storage (transfer_id, sender_id, size, created_at) VALUES (?, ?, 64, datetime('now', '-1 hour'))").run(mort, alice.id);
+    writeFileSync(join(blobDir, `${mort}.bin.part`), 'début');
+    expect((await upload(id())).status).toBe(429); // la place « en cours » du compte est prise
+    // Intouchables : un envoi récent (peut-être celui d'un autre processus), un envoi vivant même
+    // très long, et un fichier publié.
+    const long = id(); reserveTransfer(long, user().id, 8);
+    const recent = id();
+    db.prepare('INSERT INTO attachment_storage (transfer_id, sender_id, size) VALUES (?, ?, 8)').run(recent, bob.id);
+    const publie = id();
+    db.prepare("INSERT INTO attachment_storage (transfer_id, sender_id, size, complete) VALUES (?, ?, 4, 1)").run(publie, bob.id);
+    writeFileSync(join(blobDir, `${publie}.bin`), 'gard');
+    db.prepare("UPDATE attachment_storage SET created_at = datetime('now', '-1 hour') WHERE transfer_id IN (?, ?)").run(long, publie);
+
+    expect(libererTransfertsMorts()).toBe(1);
+    expect(ledger(mort)).toBeUndefined();
+    expect(readdirSync(blobDir).filter((n) => n.startsWith(mort))).toEqual([]);
+    for (const garde of [recent, long, publie]) expect(ledger(garde), garde).toBeTruthy();
+    expect(readdirSync(blobDir)).toContain(`${publie}.bin`);
+    db.prepare('DELETE FROM attachment_storage WHERE transfer_id = ?').run(recent);
+    expect((await upload(id())).status).toBe(201);
+  });
   it.each(['/large', ''])('arrête et nettoie un transfert trop lent sur %s', async (route) => {
     const value = id(); const transfer = stream(value, alice, route); transfer.req.write('x');
     expect(await transfer.response).toBe(408); expect(ledger(value)).toBeUndefined();

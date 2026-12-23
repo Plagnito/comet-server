@@ -2,7 +2,7 @@
 // Active uniquement si AUTO_UPDATE=1 et GITHUB_TOKEN présent (donc inactif en dev).
 // Compatible nvm : npm est résolu À CÔTÉ du node en cours (process.execPath), et le PATH
 // des sous-processus inclut ce dossier — donc fonctionne sous systemd sans nvm chargé.
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, delimiter } from 'node:path';
 
@@ -15,7 +15,27 @@ const INTERVAL_MIN = Number(process.env.UPDATE_INTERVAL_MIN) || 15;
 const NODE_DIR = dirname(process.execPath);
 const NPM = join(NODE_DIR, process.platform === 'win32' ? 'npm.cmd' : 'npm');
 const ENV = { ...process.env, PATH: `${NODE_DIR}${delimiter}${process.env.PATH || ''}` };
-const sh = (cmd, cwd) => execSync(cmd, { cwd, env: ENV, stdio: 'pipe' });
+// Le jeton GitHub n'est ni dans une commande (l'erreur d'execSync la recopie dans le journal,
+// F-3070BA), ni dans l'environnement des outils qui n'en ont pas besoin (npm lance du code tiers).
+const { GITHUB_TOKEN: _jeton, ...ENV_SANS_JETON } = ENV;
+const sh = (cmd, cwd) => execSync(cmd, { cwd, env: ENV_SANS_JETON, stdio: 'pipe' });
+const base64 = (s) => Buffer.from(s).toString('base64');
+// Le jeton est donné par un « assistant » lié à l'hôte, lu dans l'environnement : un en-tête fixe
+// suivait git jusqu'à l'hôte d'une redirection. L'assistant vide d'abord ceux de la machine.
+const ASSISTANT = '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$CRYMIOS_JETON_GIT"; }; f';
+/** `git fetch` avec le jeton, pour le seul hôte demandé. */
+export function recuperer(url, branche, { jeton = TOKEN, cwd = repoRoot } = {}) {
+  execFileSync('git', ['fetch', url, branche], { cwd, stdio: 'pipe', env: {
+    ...ENV_SANS_JETON, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', CRYMIOS_JETON_GIT: jeton, GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '',
+    GIT_CONFIG_KEY_1: `credential.${new URL(url).origin}.helper`, GIT_CONFIG_VALUE_1: ASSISTANT,
+  } });
+}
+export function masquer(texte, jeton = TOKEN) {
+  let t = String(texte ?? '');
+  for (const s of jeton ? [jeton, base64(`x-access-token:${jeton}`)] : []) t = t.replaceAll(s, '***');
+  return t.replace(/(x-access-token:)[^@\s"']+/g, '$1***');
+}
 
 export function localCommit() {
   // Version fixée par qui lance le serveur (paquet npm) : installé dans un node_modules,
@@ -52,13 +72,12 @@ export async function remoteCommit({ url = `https://api.github.com/repos/${REPO}
 }
 
 function applyUpdate() {
-  const url = `https://x-access-token:${TOKEN}@github.com/${REPO}.git`;
   // Auto-réparant : on s'aligne EXACTEMENT sur origin via
   // fetch + reset --hard, au lieu de `git pull`. Sinon le moindre fichier suivi modifié
   // localement — typiquement package-lock.json réécrit par `npm install` au cycle
   // précédent — fait échouer `pull` (« local changes would be overwritten ») et fige
   // le déploiement indéfiniment. node_modules/ et client/dist/ (gitignored) survivent.
-  sh(`git fetch "${url}" ${BRANCH}`, repoRoot);
+  recuperer(`https://github.com/${REPO}.git`, BRANCH);
   sh('git reset --hard FETCH_HEAD', repoRoot);
   sh(`"${NPM}" install --omit=dev`, join(repoRoot, 'server'));
   // --include=dev : le client se construit ici avec vite (dépendance de développement). Avec
@@ -93,8 +112,8 @@ async function verifier() {
       // On journalise stderr (git/npm/vite) en plus du message générique « Command
       // failed », pour que la cause d'un blocage soit visible dans les logs du service.
       const detail = (e.stderr && e.stderr.toString().trim()) || (e.stdout && e.stdout.toString().trim()) || '';
-      console.error('[updater] échec de la mise à jour (on reste sur la version actuelle) :', e.message);
-      if (detail) console.error('[updater] détail :', detail.slice(-2000));
+      console.error('[updater] échec de la mise à jour (on reste sur la version actuelle) :', masquer(e.message));
+      if (detail) console.error('[updater] détail :', masquer(detail).slice(-2000));
     }
   }
 }

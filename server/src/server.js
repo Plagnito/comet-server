@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import './util/express-async.js';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -30,7 +31,7 @@ import templateRoutes from './routes/templates.js';
 import groupRoutes from './routes/groups.js';
 import vaultRoutes from './routes/vault.js';
 import attachmentRoutes, { sweepLargeTransfers } from './routes/attachments.js';
-import { maintenirVolumes } from './services/attachment-storage.js';
+import { maintenirVolumes, libererTransfertsMorts } from './services/attachment-storage.js';
 import fichierRoutes from './routes/fichiers.js';
 import { balayerFichiers } from './services/fichiers.js';
 import adminRoutes from './routes/admin.js';
@@ -74,6 +75,7 @@ import federationRoutes, { wellKnown, entreServeurs } from './routes/federation.
 import { servirAssetLinks } from './services/app-android.js';
 import { demarrerFile as demarrerFileFederation } from './federation/service.js';
 import { demarrerAvis as demarrerAvisFichiers } from './federation/fichiers.js';
+import { demarrerAgenda } from './federation/agenda.js';
 import transparenceRoutes from './routes/transparence.js';
 import { redirectionNom } from './middleware/redirection-nom.js';
 import { adressesPubliques } from './util/adresse-publique.js';
@@ -275,12 +277,20 @@ const isMain = (() => {
 
 if (isMain) {
   // Purge périodique (messages éphémères, codes/jetons d'extension)
-  purgeExpired();
-  setInterval(purgeExpired, 60_000);
+  // Une minuterie qui échoue (disque plein, base occupée) se rejoue ; elle n'arrête pas le serveur.
+  const sansArret = (nom, faire) => () => { try { faire(); } catch (e) { console.error(`[${nom}]`, e.message); } };
+  const purger = sansArret('purge', purgeExpired);
+  purger();
+  setInterval(purger, 60_000);
 
   // Rétention des transferts volumineux (web-seed) : purge les fichiers expirés
   sweepLargeTransfers();
   setInterval(sweepLargeTransfers, 5 * 60_000);
+
+  // Téléversements coupés par un arrêt du serveur : rendre leur place, dès le démarrage puis après.
+  const liberer = () => { try { libererTransfertsMorts(); } catch (e) { console.error('[volumes]', e.message); } };
+  liberer();
+  setInterval(liberer, 10 * 60_000).unref();
 
   // Volumes de stockage : effacements laissés en attente par un disque absent, puis
   // déplacement vers les disques lents de ce qu'on n'a pas lu depuis longtemps.
@@ -294,8 +304,9 @@ if (isMain) {
   // étoile et chaque déplacement — indéfiniment, et sans que rien ne le signale.
   // Sûr pour les clients en retard : seuls les états intermédiaires disparaissent,
   // jamais le dernier connu (voir compacterJournalMail et test/mail-sync.test.js).
-  compacterJournalMail();
-  setInterval(compacterJournalMail, 6 * 60 * 60_000);
+  const compacter = sansArret('journal', compacterJournalMail);
+  compacter();
+  setInterval(compacter, 6 * 60 * 60_000);
 
   // Mise à jour automatique depuis GitHub (no-op sans AUTO_UPDATE=1 + GITHUB_TOKEN)
   startUpdater();
@@ -318,6 +329,7 @@ if (isMain) {
   // File d'envoi vers les autres serveurs Comet (no-op sans COMET_DOMAINE)
   demarrerFileFederation();
   demarrerAvisFichiers();
+  demarrerAgenda();
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`✦ Crymios → http://${HOST}:${PORT}`);

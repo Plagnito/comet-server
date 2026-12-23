@@ -8,10 +8,11 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
+import { ouvrirPartages, signerPartage } from '../partages-signes.js';
 import Icon from '../components/Icon.jsx';
 import {
   ouvrirNoeuds, ouvrirDepuisChaine, ouvrirMeta, creerDossier, televerser, lireContenu, lireContenuEnFlux, renommer, deplacer, partager,
-  creerLien, listerLiens, retirerLien, listerEnvois, abandonnerEnvoi,
+  creerLien, listerLiens, retirerLien, listerEnvois, abandonnerEnvoi, remplacerContenu, cheminNoeud, jeterNoeud,
 } from '../fichiers-chiffres.js';
 import {
   familleDe, etiquetteDe, apercuPossible, apercuValide, miniatureConnue, demanderMiniature, annulerMiniatures, PLAFOND_MINIATURE_TARDIVE,
@@ -104,6 +105,8 @@ export default function Fichiers({ query, setQuery = () => {} }) {
   const [pile, setPile] = useState([]);          // dossiers ouverts : [{ id, nom, cleBrute, droit }]
   const [noeuds, setNoeuds] = useState([]);
   const [droit, setDroit] = useState('proprietaire');
+  const [ajout, setAjout] = useState(true);       // ce dossier d'un autre serveur accepte-t-il de nouveaux éléments ?
+  const [suppression, setSuppression] = useState(true); // et laisse-t-il jeter ce qu'il contient ?
   const [chargement, setChargement] = useState(false);
   const [info, setInfo] = useState(null);         // { texte, erreur }
   const [transferts, setTransferts] = useState({}); // en cours : { clé: { texte, fait, total } }
@@ -119,6 +122,8 @@ export default function Fichiers({ query, setQuery = () => {} }) {
   const [selection, setSelection] = useState(() => new Set());
   const dernierCoche = useRef(null);              // pour Maj + clic : sélectionner une plage
   const entree = useRef(null);
+  const entreeVersion = useRef(null);             // choisir le fichier qui en remplace un autre
+  const aRemplacer = useRef(null);
   const dossier = pile[pile.length - 1] || null;
 
   const dire = (texte, erreur = false) => { setInfo({ texte, erreur }); if (!erreur) setTimeout(() => setInfo(null), 4000); };
@@ -130,29 +135,32 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     setChargement(true);
     setIndexCle((c) => c + 1);
     setSelection(new Set());
+    let ajouter = true;
     try {
       if (vue === 'corbeille') {
         const r = await api.get('/fichiers/corbeille');
         setJours(r.joursAvantEffacement);
         setNoeuds(await Promise.all(r.noeuds.map(async (n) => {
+          let cle;
           try {
-            const cle = await ouvrirDepuisChaine(n, privateKey); const m = await ouvrirMeta(n, cle);
+            cle = await ouvrirDepuisChaine(n, privateKey); const m = await ouvrirMeta(n, cle);
             return { ...n, cleBrute: cle, nom: m.nom, mime: m.mime || '', apercu: apercuValide(m.apercu) ? m.apercu : null };
-          } catch { return { ...n, nom: trd("Élément illisible"), illisible: true }; }
+          } catch { return cle ? { ...n, cleBrute: cle, nom: trd("Nom illisible") } : { ...n, nom: trd("Élément illisible"), illisible: true }; }
         })));
         setDroit('proprietaire');
       } else if (dossier?.distant) {
-        // Un dossier d'un autre serveur, relayé par le nôtre (lecture seule).
+        // Un dossier d'un autre serveur, relayé par le nôtre.
         const r = await api.get(`/fichiers/distants/${encodeURIComponent(dossier.distant.domaine)}/dossier/${encodeURIComponent(dossier.id)}`);
         setNoeuds(await ouvrirNoeuds(r.noeuds, { cleDossier: dossier.cleBrute }));
-        setDroit('lecture');
+        setDroit(r.droit); setAjout(r.ajout === true); setSuppression(r.suppression === true); ajouter = r.ajout === true;
+        if (r.incomplet) dire(trd("Ce dossier est trop grand pour être montré en entier."), true);
       } else if (dossier) {
         const r = await api.get(`/fichiers?dossier=${encodeURIComponent(dossier.id)}`);
         setNoeuds(await ouvrirNoeuds(r.noeuds, { cleDossier: dossier.cleBrute }));
         setDroit(r.droit);
       } else if (vue === 'partages') {
         const r = await api.get('/fichiers/partages-avec-moi');
-        setNoeuds(await ouvrirNoeuds(r.noeuds, { privateKey }));
+        setNoeuds(await ouvrirPartages(r.noeuds, { privateKey }));
         setDroit('lecture');
       } else {
         const r = await api.get('/fichiers');
@@ -160,7 +168,7 @@ export default function Fichiers({ query, setQuery = () => {} }) {
         setDroit('proprietaire');
       }
       // Mes envois interrompus ici : ils se reprennent en redéposant le même fichier.
-      const ici = vue !== 'corbeille' && !(vue === 'partages' && !dossier) && !dossier?.distant;
+      const ici = vue !== 'corbeille' && !(vue === 'partages' && !dossier) && ajouter;
       setAttente(ici ? Object.fromEntries((await listerEnvois({ dossier, privateKey })).map((e) => [e.noeud.id, e])) : {});
       setQuota(await api.get('/fichiers/quota'));
     } catch (e) {
@@ -172,26 +180,61 @@ export default function Fichiers({ query, setQuery = () => {} }) {
   useEffect(() => { annulerMiniatures(); setRegard(null); charger(); /* eslint-disable-next-line */ }, [vue, pile, privateKey]);
 
   const changerVue = (v) => { setPile([]); setVue(v); };
-  const versPile = (n) => ({ id: n.id, nom: n.nom, cleBrute: n.cleBrute, droit: n.droit || droit, distant: n.distant || null });
+  const versPile = (n) => ({ id: n.id, nom: n.nom, cleBrute: n.cleBrute, droit: n.droit || droit, distant: n.distant || null, nonSigne: n.nonSigne || dossier?.nonSigne || false, proprietaire: n.proprietaire || dossier?.proprietaire || null });
   const ouvrirDossier = (n) => setPile((p) => [...p, versPile(n)]);
+
+  // Écrire dans un partage dont rien ne prouve que la clé vient de son propriétaire : une question,
+  // une fois par partage. Son serveur, ou le nôtre, pourrait lire ce qu'on y ajoute.
+  const accords = useRef(new Set());
+  function accordNonSigne(n = null) {
+    if (!n?.nonSigne && !dossier?.nonSigne) return true;
+    const racine = pile[0]?.id || n?.id;
+    if (accords.current.has(racine)) return true;
+    const qui = (n?.proprietaire || dossier?.proprietaire)?.email || trd("son propriétaire");
+    if (!window.confirm(trd("Ce partage n’est pas signé par {qui} : un serveur a pu en remplacer la clé et lire ce que vous y écrirez. Demandez à cette personne de mettre à jour Crymios, puis de rouvrir la fenêtre « Partager ». Continuer quand même ?", { qui }))) return false;
+    accords.current.add(racine);
+    return true;
+  }
 
   async function envoyer(fichiers) {
     const liste = [...fichiers];
-    if (!liste.length) return;
+    if (!liste.length || !accordNonSigne()) return;
+    if (dossier?.distant && !ajout && peut(droit, 'ecriture')) return dire(trd("Le serveur {domaine} n’est pas encore à jour : vous pouvez y renommer et remplacer des fichiers, pas en ajouter.", { domaine: dossier.distant.domaine }), true);
     if (!peut(droit, 'ecriture') || vue === 'corbeille' || (vue === 'partages' && !dossier)) return dire(trd("Vous ne pouvez pas ajouter de fichiers ici."), true);
     let ok = 0; let repris = 0;
+    const enAttente = await listerEnvois({ dossier, privateKey });
     for (const f of liste) {
       const cle = `envoi:${f.name}:${f.size}:${f.lastModified}`;
       const suivi = progres(cle, trd("Chiffrement et envoi de « {name} »", { name: f.name }));
       suivi(0, 0);
       try {
-        const r = await televerser(f, { dossier, moi, privateKey, surProgres: suivi });
+        const r = await televerser(f, { dossier, moi, privateKey, enAttente, surProgres: suivi });
         ok += 1; if (r.repris) repris += 1;
       } catch (e) {
         dire(`${f.name} : ${e.message}${e.reprenable ? ' L’envoi est gardé un jour : redéposez ce fichier pour le reprendre là où il s’est arrêté.' : ''}`, true);
       } finally { finir(cle); }
     }
     if (ok) dire(`${ok > 1 ? `${ok} fichiers chiffrés et envoyés.` : 'Fichier chiffré et envoyé.'}${repris ? ` ${repris > 1 ? `${repris} envois ont repris` : 'L’envoi a repris'} là où ${repris > 1 ? 'ils s’étaient arrêtés' : 'il s’était arrêté'}.` : ''}`);
+    charger();
+  }
+
+  // Remplacer le contenu d'un fichier : une version de plus, l'ancienne reste dans l'historique.
+  async function remplacer(n, f) {
+    if (!n || !f || !accordNonSigne(n)) return;
+    const cle = `version:${n.id}`;
+    const suivi = progres(cle, trd("Chiffrement et envoi de la nouvelle version de « {nom} »", { nom: n.nom }));
+    suivi(0, 0);
+    try {
+      const r = await remplacerContenu(n, f, {
+        surProgres: suivi,
+        confirmer: ({ par }) => window.confirm(par
+          ? trd("« {nom} » a été modifié entre-temps par {par}. Envoyer quand même votre version ? L’autre restera dans l’historique des versions.", { nom: n.nom, par })
+          : trd("« {nom} » a été modifié entre-temps. Envoyer quand même votre version ? L’autre restera dans l’historique des versions.", { nom: n.nom })),
+      });
+      if (r) dire(trd("Nouvelle version de « {nom} » envoyée.", { nom: n.nom }));
+    } catch (e) {
+      dire(e.reprenable ? trd("{erreur} L’envoi est gardé un jour : choisissez de nouveau ce fichier avec « Remplacer » pour le reprendre là où il s’est arrêté.", { erreur: e.message }) : e.message, true);
+    } finally { finir(cle); }
     charger();
   }
 
@@ -210,8 +253,19 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     if (!window.confirm(trd("Abandonner l’envoi de « {nom} » ? Ce qui a déjà été envoyé sera effacé.", { nom: n.nom }))) return;
     try { await abandonnerEnvoi({ ...attente[n.id], noeud: n }); charger(); } catch (e) { echec(e); }
   }
+  // Dans un dossier qu'on nous a partagé : ce qu'on y jette va dans la corbeille de son propriétaire.
+  const chezAutrui = vue === 'partages' && !!dossier;
+  const nomProprietaire = () => dossier?.proprietaire?.nom || dossier?.proprietaire?.email || trd("son propriétaire");
   async function jeter(n) {
-    try { await api.post(`/fichiers/noeuds/${n.id}/corbeille`, {}); dire(trd("« {nom} » est dans la corbeille.", { nom: n.nom })); charger(); } catch (e) { echec(e); }
+    const qui = chezAutrui ? nomProprietaire() : null;
+    if (qui && !window.confirm(trd("Mettre « {nom} » à la corbeille de {qui} ? Cette personne seule pourra le restaurer.", { nom: n.nom, qui }))) return;
+    try {
+      await jeterNoeud(n);
+      dire(qui ? trd("« {nom} » est dans la corbeille de {qui}.", { nom: n.nom, qui }) : trd("« {nom} » est dans la corbeille.", { nom: n.nom }));
+    } catch (e) {
+      echec(e.data?.code === 'conflit' ? new Error(trd("« {nom} » a été modifié entre-temps : il n’a pas été jeté.", { nom: n.nom })) : e);
+    }
+    charger();
   }
   async function restaurer(n) {
     try { await api.post(`/fichiers/noeuds/${n.id}/restaurer`, {}); dire(trd("« {nom} » est restauré.", { nom: n.nom })); charger(); } catch (e) { echec(e); }
@@ -238,10 +292,10 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     (async () => {
       try {
         const r = await api.get(vue === 'partages' ? '/fichiers/partages-avec-moi' : '/fichiers');
-        const racine = (await ouvrirNoeuds(r.noeuds, { privateKey })).map((n) => ({ ...n, droit: n.droit || (vue === 'partages' ? 'lecture' : 'proprietaire') }));
+        const racine = (await (vue === 'partages' ? ouvrirPartages : ouvrirNoeuds)(r.noeuds, { privateKey })).filter((n) => !n.bloque).map((n) => ({ ...n, droit: n.droit || (vue === 'partages' ? 'lecture' : 'proprietaire') }));
         const res = await indexer(racine, async (d) => {
-          const x = await api.get(`/fichiers?dossier=${encodeURIComponent(d.id)}`);
-          return (await ouvrirNoeuds(x.noeuds, { cleDossier: d.cleBrute })).map((n) => ({ ...n, droit: x.droit }));
+          const x = await api.get(d.distant ? `/fichiers/distants/${encodeURIComponent(d.distant.domaine)}/dossier/${encodeURIComponent(d.id)}` : `/fichiers?dossier=${encodeURIComponent(d.id)}`);
+          return (await ouvrirNoeuds(x.noeuds, { cleDossier: d.cleBrute })).map((n) => ({ ...n, droit: x.droit, nonSigne: d.nonSigne }));
         }, { annule: () => annule });
         if (!annule) setIndex({ vue, cle: indexCle, etat: 'pret', ...res });
       } catch {
@@ -297,6 +351,9 @@ export default function Fichiers({ query, setQuery = () => {} }) {
   // Ce que la sélection permet : ce que permettrait chacun de ses éléments.
   const droitDe = (n) => n.droit || droit;
   const proprietaireDeTout = vue !== 'partages' && choisis.length > 0 && choisis.every((n) => peut(droitDe(n), 'proprietaire'));
+  const peutJeter = (n) => (vue !== 'partages' && peut(droitDe(n), 'proprietaire'))
+    || (chezAutrui && !resultats && peut(droit, 'ecriture') && (!dossier.distant || suppression));
+  const jetables = choisis.length > 0 && choisis.every(peutJeter);
   const telechargeables = choisis.filter((n) => n.type === 'fichier' && n.versionId);
   async function enLot(liste, faire, texte, verbe) {
     let ok = 0; const echecs = [];
@@ -311,7 +368,10 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     else dire(trd("{v1} élément(s) {v2}.", { v1: ok, v2: verbe }));
     charger();
   }
-  const jeterSelection = () => enLot(choisis, (n) => api.post(`/fichiers/noeuds/${n.id}/corbeille`, {}), trd("Mise à la corbeille"), trd("mis à la corbeille"));
+  function jeterSelection() {
+    if (chezAutrui && !window.confirm(trd("Mettre {n} élément(s) à la corbeille de {qui} ? Cette personne seule pourra les restaurer.", { n: choisis.length, qui: nomProprietaire() }))) return;
+    enLot(choisis, jeterNoeud, trd("Mise à la corbeille"), trd("mis à la corbeille"));
+  }
   const restaurerSelection = () => enLot(choisis, (n) => api.post(`/fichiers/noeuds/${n.id}/restaurer`, {}), trd("Restauration"), trd("restauré(s)"));
   function effacerSelection() {
     if (!window.confirm(trd("Effacer définitivement {v1} élément(s) ? Cela ne peut pas être annulé.", { v1: choisis.length }))) return;
@@ -334,7 +394,7 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     finir(cle);
     if (echecs) dire(trd("{v1} fichier(s) n’ont pas pu être téléchargés.", { v1: echecs }), true);
   }
-  const ecriture = vue !== 'corbeille' && peut(droit, 'ecriture') && !(vue === 'partages' && !dossier);
+  const ecriture = vue !== 'corbeille' && (!dossier?.distant || ajout) && peut(droit, 'ecriture') && !(vue === 'partages' && !dossier);
   const grille = pref.mode === 'grille' && vue !== 'corbeille';
   // Ce qu'on parcourt dans l'aperçu avec les flèches : les fichiers lisibles et complets d'ici.
   const regardables = affiches.filter((n) => n.type === 'fichier' && !n.illisible && n.versionId);
@@ -348,11 +408,22 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     setRegard(n.id);
   }
 
+  const neplusVoir = (n) => (
+    <button className="icon-btn" title={trd("Ne plus voir ce partage")} onClick={async () => {
+      try {
+        if (n.distant) await api.del(`/fichiers/distants/${encodeURIComponent(n.distant.domaine)}/${encodeURIComponent(n.id)}`);
+        else await api.del(`/fichiers/noeuds/${n.id}/partages?email=${encodeURIComponent(user.email)}`);
+        charger();
+      } catch (e) { echec(e); }
+    }}><Icon name="close" size={15} /></button>
+  );
   function actions(n) {
     const d = n.droit || droit;
     const proprio = vue !== 'partages' || false;
     const interrompu = n.type === 'fichier' && attente[n.id];
-    if (n.illisible) return null;
+    // Un élément qui ne s'ouvre pas peut quand même être jeté : quelqu'un a pu le déposer exprès.
+    if (n.illisible && vue === 'partages' && !dossier) return neplusVoir(n);
+    if (n.illisible && vue !== 'corbeille') return peutJeter(n) && <button className="icon-btn" title={trd("Mettre à la corbeille")} onClick={() => jeter(n)}><Icon name="trash" size={15} /></button>;
     if (vue === 'corbeille') {
       return (
         <>
@@ -366,18 +437,13 @@ export default function Fichiers({ query, setQuery = () => {} }) {
         {interrompu && <button className="icon-btn" title={trd("Abandonner cet envoi")} onClick={() => abandonner(n)}>{trd("Abandonner")}</button>}
         {apercuPossible(n).possible && <button className="icon-btn" title={trd("Aperçu")} onClick={() => setRegard(n.id)}><Icon name="eye" size={15} /></button>}
         {n.type === 'fichier' && n.versionId && <button className="icon-btn" title={trd("Télécharger")} onClick={() => telecharger(n)}><Icon name="download" size={15} /></button>}
-        {n.type === 'fichier' && n.versionId && !n.distant && <button className="icon-btn" title={trd("Versions")} onClick={() => setModale({ type: 'versions', noeud: n })}><Icon name="history" size={15} /></button>}
-        {peut(d, 'ecriture') && <button className="icon-btn" title={trd("Renommer")} onClick={() => setModale({ type: 'nom', noeud: n })}><Icon name="pen" size={15} /></button>}
+        {n.type === 'fichier' && n.versionId && <button className="icon-btn" title={trd("Versions")} onClick={() => setModale({ type: 'versions', noeud: n })}><Icon name="history" size={15} /></button>}
+        {n.type === 'fichier' && n.versionId && peut(d, 'ecriture') && <button className="icon-btn" title={trd("Remplacer par un autre fichier (nouvelle version)")} onClick={() => { aRemplacer.current = n; entreeVersion.current?.click(); }}><Icon name="upload" size={15} /></button>}
+        {peut(d, 'ecriture') && <button className="icon-btn" title={trd("Renommer")} onClick={() => accordNonSigne(n) && setModale({ type: 'nom', noeud: n })}><Icon name="pen" size={15} /></button>}
         {proprio && peut(d, 'proprietaire') && <button className="icon-btn" title={trd("Partager")} onClick={() => setModale({ type: 'partage', noeud: n })}><Icon name="share" size={15} /></button>}
         {proprio && peut(d, 'proprietaire') && <button className="icon-btn" title={trd("Déplacer")} onClick={() => setModale({ type: 'deplacer', noeuds: [n] })}><Icon name="move" size={15} /></button>}
-        {proprio && peut(d, 'proprietaire') && <button className="icon-btn" title={trd("Mettre à la corbeille")} onClick={() => jeter(n)}><Icon name="trash" size={15} /></button>}
-        {vue === 'partages' && !dossier && !cheminDe.get(n.id)?.length && <button className="icon-btn" title={trd("Ne plus voir ce partage")} onClick={async () => {
-          try {
-            if (n.distant) await api.del(`/fichiers/distants/${encodeURIComponent(n.distant.domaine)}/${encodeURIComponent(n.id)}`);
-            else await api.del(`/fichiers/noeuds/${n.id}/partages?email=${encodeURIComponent(user.email)}`);
-            charger();
-          } catch (e) { echec(e); }
-        }}><Icon name="close" size={15} /></button>}
+        {peutJeter(n) && <button className="icon-btn" title={trd("Mettre à la corbeille")} onClick={() => jeter(n)}><Icon name="trash" size={15} /></button>}
+        {vue === 'partages' && !dossier && !cheminDe.get(n.id)?.length && neplusVoir(n)}
       </>
     );
   }
@@ -387,7 +453,9 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     return (
       <>
         {n.partages > 0 && <span className="chip" title={trd("Partagé avec d'autres membres")}><Icon name="share" size={12} /> {trd("partagé")}</span>}
-        {n.distant && <span className="chip" title={trd("Ce {v1} reste sur le serveur {domaine} ; le vôtre le relaie, en lecture seule.", { v1: n.type === 'dossier' ? 'dossier' : 'fichier', domaine: n.distant.domaine })}>{n.distant.domaine}</span>}
+        {n.distant && <span className="chip" title={peut(n.droit, 'ecriture')
+          ? trd("Cet élément reste sur le serveur {domaine} ; le vôtre le relaie, et vous pouvez le modifier.", { domaine: n.distant.domaine })
+          : trd("Cet élément reste sur le serveur {domaine} ; le vôtre le relaie, en lecture seule.", { domaine: n.distant.domaine })}>{n.distant.domaine}</span>}
         {n.distant?.injoignable && <span className="chip fichiers-interrompu" title={trd("Son serveur ne répond pas pour l’instant : la dernière liste reçue est affichée.")}>{trd("serveur injoignable")}</span>}
         {interrompu && (
           <span className="chip fichiers-interrompu" title={trd("Redéposez ce même fichier ici pour reprendre l’envoi là où il s’est arrêté.")}>
@@ -413,16 +481,17 @@ export default function Fichiers({ query, setQuery = () => {} }) {
     >
       <div className="pane-head">
         <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Icon name="folder" size={18} /> {trd("Fichiers")}</h2>
-        {ecriture && <button className="btn ghost" onClick={() => setModale({ type: 'nom', noeud: null })}><Icon name="folder" size={16} /> {trd("Nouveau dossier")}</button>}
+        {ecriture && <button className="btn ghost" onClick={() => accordNonSigne() && setModale({ type: 'nom', noeud: null })}><Icon name="folder" size={16} /> {trd("Nouveau dossier")}</button>}
         {ecriture && <button className="btn" onClick={() => entree.current?.click()}><Icon name="upload" size={16} /> {trd("Envoyer des fichiers")}</button>}
         {vue === 'corbeille' && noeuds.length > 0 && <button className="btn ghost" onClick={vider}><Icon name="trash" size={16} /> {trd("Vider la corbeille")}</button>}
+        <input ref={entreeVersion} type="file" hidden onChange={(e) => { remplacer(aRemplacer.current, e.target.files[0]); e.target.value = ''; }} />
         <input ref={entree} type="file" multiple hidden onChange={(e) => { envoyer(e.target.files); e.target.value = ''; }} />
       </div>
 
       {quota && <Jauge quota={quota} />}
 
       <div className="fichiers-onglets">
-        {VUES.map((v) => <button key={v.id} className={`fichiers-onglet${vue === v.id ? ' actif' : ''}`} onClick={() => changerVue(v.id)}>{v.label}</button>)}
+        {VUES.map((v) => <button key={v.id} className={`fichiers-onglet${vue === v.id ? ' actif' : ''}`} onClick={() => changerVue(v.id)}>{v.label}{v.id === 'corbeille' && quota?.jetesParAutres > 0 && <span className="badge" style={{ marginLeft: 6 }} title={trd("Mis à la corbeille par d’autres personnes. La corbeille s’efface toute seule au bout de {jours} jours.", { jours })}>{quota.jetesParAutres}</span>}</button>)}
         <span className="fichiers-note"><Icon name="lock" size={13} /> {trd("Chiffré sur cet appareil : le serveur ne voit ni les noms ni le contenu. La recherche se fait ici, sur l’appareil.")}</span>
       </div>
 
@@ -439,7 +508,7 @@ export default function Fichiers({ query, setQuery = () => {} }) {
             <>
               {telechargeables.length > 0 && <button className="btn ghost" onClick={telechargerSelection}><Icon name="download" size={15} /> {telechargeables.length === choisis.length ? trd("Télécharger") : trd("Télécharger les {v1} fichiers", { v1: telechargeables.length })}</button>}
               {proprietaireDeTout && <button className="btn ghost" onClick={() => setModale({ type: 'deplacer', noeuds: choisis })}><Icon name="move" size={15} /> {trd("Déplacer")}</button>}
-              {proprietaireDeTout && <button className="btn ghost" onClick={jeterSelection}><Icon name="trash" size={15} /> {trd("Mettre à la corbeille")}</button>}
+              {jetables && <button className="btn ghost" onClick={jeterSelection}><Icon name="trash" size={15} /> {trd("Mettre à la corbeille")}</button>}
             </>
           )}
           <button className="btn ghost" onClick={() => setSelection(new Set())}>{trd("Tout désélectionner")}</button>
@@ -516,6 +585,9 @@ export default function Fichiers({ query, setQuery = () => {} }) {
                   </button>
                   {pastilles(n)}
                   {n.proprietaire && <span className="fichiers-de">{trd("de {v1}{v2}", { v1: n.proprietaire.nom || n.proprietaire.email, v2: n.droit === 'lecture' ? ' · lecture seule' : '' })}</span>}
+                  {n.bloque && <span className="fichiers-de">{n.bloque}</span>}
+                  {n.nonSigne && !dossier && <span className="chip" title={trd("Rien ne prouve que la clé de ce partage vient de son propriétaire : son application ou son serveur est plus ancien.")}>{trd("non signé")}</span>}
+                  {n.jetePar && <span className="fichiers-de">{trd("jeté par {v1}", { v1: n.jetePar.nom ? `${n.jetePar.nom} (${n.jetePar.email})` : n.jetePar.email || trd("une personne partie") })}</span>}
                   {resultats && <Emplacement chemin={cheminDe.get(n.id) || []} racine={vue === 'partages' ? trd("Partagés avec moi") : trd("Mes fichiers")} aller={allerA} />}
                 </td>
                 <td className="num">{n.type === 'fichier' ? taille(n.taille) : ''}</td>
@@ -548,7 +620,12 @@ export default function Fichiers({ query, setQuery = () => {} }) {
 
       {modale?.type === 'nom' && (
         <ModaleNom noeud={modale.noeud} fermer={() => setModale(null)} valider={async (nom) => {
-          if (modale.noeud) await renommer(modale.noeud, nom); else await creerDossier(nom, { dossier, moi });
+          if (modale.noeud) {
+            try { await renommer(modale.noeud, nom); } catch (e) {
+              if (e.data?.code !== 'conflit_nom') throw e;
+              dire(trd("Quelqu’un a renommé cet élément entre-temps : son nom actuel est affiché."), true);
+            }
+          } else await creerDossier(nom, { dossier, moi });
           setModale(null); charger();
         }} />
       )}
@@ -802,18 +879,25 @@ function ModaleNom({ noeud, fermer, valider }) {
 const confirmer = (texte) => window.confirm(`${texte}\n\nPartager ?`);
 
 function ModalePartage({ noeud, fermer }) {
+  const { signIdentity: identite } = useAuth();
   const [liste, setListe] = useState([]);
   const [email, setEmail] = useState('');
   const [droit, setDroit] = useState('lecture');
   const [erreur, setErreur] = useState('');
   const [occupe, setOccupe] = useState(false);
-  const charger = () => api.get(`/fichiers/noeuds/${noeud.id}/partages`).then((r) => setListe(r.partages)).catch((e) => setErreur(e.message));
+  const charger = () => api.get(`/fichiers/noeuds/${noeud.id}/partages`).then((r) => { setListe(r.partages); signer(r.partages); }).catch((e) => setErreur(e.message));
+  // Les partages faits avant la signature la reçoivent ici, sans rien demander.
+  async function signer(partages) {
+    const sans = partages.filter((p) => p.signe === false);
+    const signature = sans.length ? await signerPartage(noeud, identite) : null;
+    if (signature) for (const p of sans) await api.patch(`/fichiers/noeuds/${noeud.id}/partages`, { email: p.email, signature }).catch(() => {});
+  }
   useEffect(() => { charger(); /* eslint-disable-next-line */ }, []);
   async function ajouter(e) {
     e.preventDefault();
     if (!email.trim()) return;
     setOccupe(true); setErreur('');
-    try { await partager(noeud, email, droit, { confirmer }); setEmail(''); charger(); } catch (err) { setErreur(err.message); }
+    try { await partager(noeud, email, droit, { confirmer, identite }); setEmail(''); charger(); } catch (err) { setErreur(err.message); }
     setOccupe(false);
   }
   async function retirer(p) {
@@ -821,12 +905,12 @@ function ModalePartage({ noeud, fermer }) {
   }
   async function changer(p, d) {
     setErreur('');
-    try { await partager(noeud, p.email, d, { confirmer }); charger(); } catch (err) { setErreur(err.message); }
+    try { await partager(noeud, p.email, d, { confirmer, identite }); charger(); } catch (err) { setErreur(err.message); }
   }
   return (
     <Modale titre={trd("Partager « {nom} »", { nom: noeud.nom })} fermer={fermer} pied={<button className="btn" onClick={fermer}>{trd("Terminé")}</button>}>
       <p className="fichiers-aide">
-        {trd("Avec un membre de ce serveur, ou d’un autre serveur Crymios (en lecture seule). La clé {v1} est chiffrée pour lui sur cet appareil ;{v2}", { v1: noeud.type === 'dossier' ? trd("du dossier") : trd("du fichier"), v2: noeud.type === 'dossier' ? trd(" il voit tout ce que le dossier contient, y compris ce que vous y ajouterez.") : '' })}
+        {trd("Avec un membre de ce serveur, ou d’un autre serveur Crymios. La clé {v1} est chiffrée pour lui sur cet appareil{v2}", { v1: noeud.type === 'dossier' ? trd("du dossier") : trd("du fichier"), v2: noeud.type === 'dossier' ? trd(". Il voit tout ce que le dossier contient, y compris ce que vous y ajouterez.") : '.' })}
       </p>
       <form onSubmit={ajouter} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
         <input style={{ flex: 1 }} placeholder={trd("adresse du membre")} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
@@ -841,12 +925,11 @@ function ModalePartage({ noeud, fermer }) {
       {liste.map((p) => (
         <div key={p.email} className="fichiers-partage">
           <span style={{ flex: 1 }}>{p.nom || p.email}<span className="fichiers-de">{p.nom ? p.email : ''}</span></span>
-          {p.distant ? <span className="chip" title={trd("Membre du serveur {distant}", { distant: p.distant })}>{trd("Lecture · {distant}", { distant: p.distant })}</span> : (
-            <select value={p.droit} onChange={(e) => changer(p, e.target.value)}>
-              <option value="lecture">{trd("Lecture")}</option>
-              <option value="ecriture">{trd("Modification")}</option>
-            </select>
-          )}
+          {p.distant && <span className="chip" title={trd("Membre du serveur {distant}", { distant: p.distant })}>{p.distant}</span>}
+          <select value={p.droit} onChange={(e) => changer(p, e.target.value)}>
+            <option value="lecture">{trd("Lecture")}</option>
+            <option value="ecriture">{trd("Modification")}</option>
+          </select>
           <button className="icon-btn" onClick={() => retirer(p)}>{trd("Retirer")}</button>
         </div>
       ))}
@@ -933,10 +1016,10 @@ function ModaleVersions({ noeud, droit, telecharger, fermer }) {
   const [versions, setVersions] = useState([]);
   const [max, setMax] = useState(0);
   const [erreur, setErreur] = useState('');
-  const charger = () => api.get(`/fichiers/noeuds/${noeud.id}/versions`).then((r) => { setVersions(r.versions); setMax(r.max); }).catch((e) => setErreur(e.message));
+  const charger = () => api.get(`${cheminNoeud(noeud)}/versions`).then((r) => { setVersions(r.versions); setMax(r.max); }).catch((e) => setErreur(e.message));
   useEffect(() => { charger(); /* eslint-disable-next-line */ }, []);
   async function restaurer(v) {
-    try { await api.post(`/fichiers/noeuds/${noeud.id}/versions/${v.id}/restaurer`, {}); charger(); } catch (e) { setErreur(e.message); }
+    try { await api.post(`${cheminNoeud(noeud)}/versions/${v.id}/restaurer`, {}); charger(); } catch (e) { setErreur(e.message); }
   }
   return (
     <Modale titre={trd("Versions de « {nom} »", { nom: noeud.nom })} fermer={fermer} pied={<button className="btn" onClick={fermer}>{trd("Fermer")}</button>}>
@@ -945,7 +1028,7 @@ function ModaleVersions({ noeud, droit, telecharger, fermer }) {
       {versions.map((v) => (
         <div key={v.id} className="fichiers-partage">
           <span style={{ flex: 1 }}>
-            {date(v.creeLe)} · {taille(v.taille)}{v.auteur ? ` · ${v.auteur.nom || v.auteur.email}` : ''}
+            {date(v.creeLe)} · {taille(v.taille)}{v.auteur ? ` · ${v.auteur.nom && v.auteur.email ? `${v.auteur.nom} (${v.auteur.email})` : v.auteur.nom || v.auteur.email}` : ''}
             {v.courante && <span className="chip" style={{ marginLeft: 6 }}>{trd("actuelle")}</span>}
           </span>
           <button className="icon-btn" title={trd("Télécharger cette version")} onClick={() => telecharger(noeud, v.id)}><Icon name="download" size={15} /></button>

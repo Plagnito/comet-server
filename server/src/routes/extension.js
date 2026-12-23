@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { db } from '../db.js';
 import { authRequired } from '../auth.js';
 import { zipStore } from '../services/zip.js';
+import { revoquerExtension } from '../services/reauth.js';
 
 const router = Router();
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
@@ -58,6 +59,12 @@ router.post('/push', extAuth, (req, res) => {
 
 // ── Routes de session (utilisateur connecté dans l'app) ──────────────────────
 router.use(authRequired);
+
+// Les extensions reliées à ce compte, et leur déconnexion.
+router.get('/appareils', (req, res) => res.json({
+  appareils: db.prepare('SELECT created_at AS relieLe, last_seen AS vuLe FROM extension_tokens WHERE user_id = ? ORDER BY created_at').all(req.user.id),
+}));
+router.delete('/appareils', (req, res) => res.json({ ok: true, revoques: revoquerExtension(req.user.id) }));
 
 router.post('/pair-code', (req, res) => {
   const code = randomBytes(16).toString('hex'); // 128 bits (32 car. hex), à copier-coller

@@ -52,6 +52,12 @@ export default function Avance({ onAccountsChanged }) {
 
   const [pairCode, setPairCode] = useState('');
   async function genPairCode() { const r = await api.post('/extension/pair-code', {}); setPairCode(r.code); }
+  const [extensions, setExtensions] = useState([]);
+  useEffect(() => { api.get('/extension/appareils').then((r) => setExtensions(r.appareils || [])).catch(() => {}); }, []);
+  async function deconnecterExtensions() {
+    if (!window.confirm(tr("Déconnecter l’extension de tous les navigateurs ? Il faudra un nouveau code d’appairage pour la relier."))) return;
+    try { await api.del('/extension/appareils'); setExtensions([]); } catch (err) { window.alert(err.message); }
+  }
 
   // ── Comptes mail externes (IMAP/SMTP) ──
   const MAIL_PRESETS = {
@@ -143,6 +149,7 @@ export default function Avance({ onAccountsChanged }) {
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
               <button className="btn" onClick={downloadExtension}><Icon name="logout" size={15} style={{ transform: 'rotate(90deg)' }} /> {tr("Télécharger l'extension")}</button>
               <button className="btn ghost" onClick={genPairCode}>{tr("Générer un code d'appairage")}</button>
+              {extensions.length > 0 && <button className="btn ghost" onClick={deconnecterExtensions}>{tr("Déconnecter l’extension ({n} reliée(s))", { n: extensions.length })}</button>}
             </div>
             {pairCode && (
               <div className="card" style={{ marginTop: 10, padding: 12 }}>

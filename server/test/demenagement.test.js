@@ -88,15 +88,16 @@ describe('Déménagement d’un compte', () => {
     expect(pageDuPaquet(nora.id, pages.length > 2 ? 999_999_999 : 0).suivant).toBeNull();
   });
 
+  // « nora-ici » : les deux serveurs partagent ici une base, où « nora » (@comet.mail = @crymios.mail) est pris.
   it('reconstruit sous la nouvelle adresse, d’un bloc', () => {
-    arrivee = reconstruire(pages, { email: 'nora@crymios.mail' });
+    arrivee = reconstruire(pages, { email: 'nora-ici@crymios.mail' });
     expect(arrivee.elements).toBe(232);
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(arrivee.userId);
-    expect(u).toMatchObject({ email: 'nora@crymios.mail', public_key: nora.public_key, enc_private_key: nora.enc_private_key, kdf: nora.kdf, totp_enabled: 1, is_admin: 0 });
+    expect(u).toMatchObject({ email: 'nora-ici@crymios.mail', public_key: nora.public_key, enc_private_key: nora.enc_private_key, kdf: nora.kdf, totp_enabled: 1, is_admin: 0 });
   });
 
   it('se connecte avec le même mot de passe, et le courrier se déchiffre toujours', async () => {
-    const login = await request(server).post('/api/auth/login').send({ email: 'nora@crymios.mail', password: cles.authKey, protocole: 2 });
+    const login = await request(server).post('/api/auth/login').send({ email: 'nora-ici@crymios.mail', password: cles.authKey, protocole: 2 });
     expect(login.status).toBe(200);
     expect(login.body.twoFactorRequired).toBe(true); // la double authentification a suivi
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(arrivee.userId);
@@ -131,11 +132,11 @@ describe('Déménagement d’un compte', () => {
 
   it('ne laisse rien derrière lui en cas d’échec', () => {
     const avant = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-    expect(() => reconstruire(pages, { email: 'nora@crymios.mail' })).toThrow(/déjà prise/);
+    expect(() => reconstruire(pages, { email: 'nora-ici@crymios.mail' })).toThrow(/déjà prise/);
     // Une note sans corps (colonne obligatoire) : l'erreur survient APRÈS la création du compte.
     const pagesCassees = [{ ...pages[0], perso: { ...pages[0].perso, notes: [{ title: 'cassée', body: null }] } }, ...pages.slice(1)];
-    expect(() => reconstruire(pagesCassees, { email: 'autre-nora@crymios.mail' })).toThrow();
+    expect(() => reconstruire(pagesCassees, { email: 'autre-nora-ici@crymios.mail' })).toThrow();
     expect(db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(avant);
-    expect(db.prepare("SELECT 1 FROM users WHERE email = 'autre-nora@crymios.mail'").get()).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM users WHERE email = 'autre-nora-ici@crymios.mail'").get()).toBeUndefined();
   });
 });

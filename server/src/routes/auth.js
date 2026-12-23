@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db, SYSTEM_EMAIL } from '../db.js';
-import { hashPassword, verifyPassword, signToken, signTmpToken, verifyTmpToken, publicUser, authRequired } from '../auth.js';
+import { hashPassword, verifyPassword, empreinteAcceptable, EMPREINTE_FACTICE, signToken, signTmpToken, verifyTmpToken, publicUser, authRequired } from '../auth.js';
 import { assertStrongPassword } from '../util/password.js';
 import { validateBody, registerSchema, loginSchema } from '../util/validate.js';
 import { langueBienvenue, messageBienvenue } from '../services/bienvenue.js';
@@ -159,7 +159,9 @@ router.post('/login', validateBody(loginSchema), (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   // Un correspondant d'un AUTRE serveur Comet est une ligne `users` sans mot de passe :
   // jamais de connexion, même si un hash venait à y être écrit.
-  if (!user || user.distant_domaine || !verifyPassword(password, user.password_hash)) {
+  const connectable = !!user && !user.distant_domaine && empreinteAcceptable(user.password_hash);
+  const juste = verifyPassword(password, connectable ? user.password_hash : EMPREINTE_FACTICE);
+  if (!connectable || !juste) {
     // Un client antérieur au KDF v2 ne se signale pas (`protocole` absent) et envoie le
     // mot de passe lui-même : il ne peut plus ouvrir un compte déjà migré. On le lui dit
     // — pour TOUT échec de ce type de client, afin que le message ne révèle pas quels

@@ -381,6 +381,17 @@ async function demarrer() {
     }
     return releveEnCours;
   }
+  /**
+   * Relève qui voit tout ce que le central avait À CET INSTANT. Une relève déjà en cours a pu
+   * lire le journal AVANT le changement qui nous intéresse (une suppression, par exemple) :
+   * l'attendre ne suffit pas, il en faut une autre derrière. `jusque` évite cette seconde
+   * relève quand la première a déjà atteint le curseur demandé.
+   */
+  async function releverAJour(jusque = Infinity) {
+    const enRetard = () => jusque > Number(lireEtat('curseur') || 0);
+    if (releveEnCours && enRetard()) await releveEnCours.catch(() => {});
+    if (enRetard()) await relever();
+  }
 
   // ── Étape 3 : dépôts opaques ──────────────────────────────────────────────
   // Ce que la box écrit d'elle-même (un message arrivé par dépôt) prend un numéro à partir de
@@ -732,7 +743,7 @@ async function demarrer() {
     const p = new URL(chemin, 'http://x').pathname;
     const surMessage = /^\/(\d+)(?:\/|$)/.exec(p);
     if (LISTES.has(p) && m.methode === 'GET') {
-      await relever().catch(() => { /* central injoignable : on sert ce qu'on a */ });
+      await releverAJour().catch(() => { /* central injoignable : on sert ce qu'on a */ });
     } else if (surMessage) {
       if (!db.prepare('SELECT 1 FROM box_autorite WHERE item_id = ?').get(Number(surMessage[1]))) {
         return { statut: 409, corps: { code: 'central', error: 'Ce message est encore gardé par le serveur.' } };
@@ -1130,7 +1141,7 @@ ${e.evenements.length ? `<ol class="ev">${e.evenements.map((v) => `<li><time>${e
         stats.lecturesRelayees += 1;
         let rep;
         try {
-          if (Number(m.fraicheur) > Number(lireEtat('curseur') || 0)) await relever();
+          await releverAJour(Number(m.fraicheur) || 0);
           const r = await servirHttp(m, m.corps);
           rep = { type: 'reponse', id: m.id, statut: r.statut, entetes: r.entetes, corps: r.octets.toString('base64') };
         } catch (e) {

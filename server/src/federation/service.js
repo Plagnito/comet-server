@@ -21,7 +21,7 @@ import { cleSignatureValide, verifierCertificat } from '../services/signature-au
 import { nouvelleAdresse } from './demenagement.js';
 import './schema.js';
 
-import { DOMAINES_MAISON } from '../util/domaines.js';
+import { DOMAINES_MAISON, estMaison } from '../util/domaines.js';
 // ── Comptes ─────────────────────────────────────────────────────────────────
 
 // Compte LOCAL désigné par une adresse de notre domaine : l'adresse exacte d'abord (un
@@ -65,6 +65,8 @@ function poserCertificat(id, certificat) {
 export function correspondant(adresse, { nom = null, cle = null, cleSignature, certificat } = {}) {
   const p = decouper(adresse);
   if (!p) throw new ErreurFederation('Adresse invalide.', 'adresse');
+  // Une fiche distante au nom d'ICI masquerait le compte local de même adresse (F-E7DDC5).
+  if (estMaison(p.adresse) || p.domaine === domaineLocal()) throw new ErreurFederation(`L'adresse ${p.adresse} est de ce serveur.`, 'conflit', 409);
   let u = db.prepare('SELECT * FROM users WHERE email = ?').get(p.adresse);
   if (u && !u.distant_domaine) {
     throw new ErreurFederation(`L'adresse ${p.adresse} appartient à un compte de ce serveur.`, 'conflit', 409);

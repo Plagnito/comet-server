@@ -11,6 +11,12 @@ import { consommerAssertion } from './passkeys.js';
 const denied = () => new AppError('Vérifiez votre mot de passe actuel et votre facteur de sécurité.', { status: 403, code: 'reauth_required' });
 const pendingHash = (user) => createHash('sha256').update(user.pending_totp_secret || '').digest('hex');
 
+/** L'extension du navigateur est un appareil comme un autre : elle se déconnecte avec les sessions. */
+export function revoquerExtension(userId) {
+  db.prepare('DELETE FROM extension_pairings WHERE user_id = ?').run(userId);
+  return db.prepare('DELETE FROM extension_tokens WHERE user_id = ?').run(userId).changes;
+}
+
 export function consumeRecoveryCode(user, input) {
   const code = typeof input === 'string' ? input.trim().toUpperCase() : '';
   if (!/^[0-9A-F]{5}-[0-9A-F]{5}$/.test(code)) return false;
@@ -63,6 +69,7 @@ export function securityChange(req, mutation, { proof = 'password-factor', valid
     clearProofFailures(user.id, 'change');
     db.prepare('UPDATE users SET auth_version = auth_version + 1 WHERE id = ?').run(user.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+    revoquerExtension(user.id);
     db.exec('COMMIT');
     return { data, user: db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) };
   } catch (error) {

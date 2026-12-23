@@ -234,6 +234,26 @@ describe('dossiers, fichiers et versions', () => {
       expect(await texte(await F.lireContenu(doc))).toBe('relu par Bob');
     });
 
+    it('un membre qui modifie un dossier jette ce qu’il contient, pas le dossier partagé lui-même', async () => {
+      en(alice);
+      const d = await F.creerDossier('À deux', { moi: moiAlice });
+      const f = await F.televerser(fichier('note.txt', 'a'), { dossier: d, moi: moiAlice });
+      await F.partager(d, bob.email, 'lecture', { confirmer: () => true });
+      await brut(bob, 'post', `/noeuds/${f.id}/corbeille`).expect(403);
+      await F.partager(d, bob.email, 'ecriture', { confirmer: () => true });
+      await brut(bob, 'post', `/noeuds/${d.id}/corbeille`).expect(403);
+      await brut(bob, 'post', `/noeuds/${f.id}/corbeille`).expect(200);
+      await brut(bob, 'post', `/noeuds/${f.id}/restaurer`).expect(404);
+      const { body } = await brut(alice, 'get', '/corbeille').expect(200);
+      expect(body.noeuds.find((n) => n.id === f.id).jetePar.email).toBe(bob.email);
+      expect((await brut(alice, 'get', '/quota')).body.jetesParAutres).toBe(1);
+      await brut(alice, 'post', `/noeuds/${f.id}/restaurer`).expect(200);
+      // Jeté par Alice elle-même : rien à signaler.
+      await brut(alice, 'post', `/noeuds/${d.id}/corbeille`).expect(200);
+      expect((await brut(alice, 'get', '/quota')).body.jetesParAutres).toBe(0);
+      await brut(alice, 'delete', `/noeuds/${d.id}`).expect(200);
+    });
+
     it("l'effacement définitif rend les blobs et le quota ; seulement depuis la corbeille", async () => {
       await brut(alice, 'delete', `/noeuds/${dossier.id}`).expect(409);
       const avant = (await brut(alice, 'get', '/quota')).body;
@@ -261,5 +281,56 @@ describe('dossiers, fichiers et versions', () => {
     balayerFichiers();
     const restants = db.prepare('SELECT id FROM fichiers_noeuds WHERE proprietaire_id = ?').all(alice.id).map((r) => r.id);
     expect(restants).toEqual([garde.id]);
+  });
+});
+
+describe('la clé de mes propres éléments, à la racine (L13)', () => {
+  const cases = new Map();
+  let carole; let moi;
+  const racineDeCarole = async () => (await brut(carole, 'get', '/')).body.noeuds;
+  const ouvrir = (l) => F.ouvrirNoeuds(l, { privateKey: carole.privee });
+  // Ce que ferait un serveur : sa clé, enveloppée pour la clé publique du compte.
+  const remplacee = async (n, nom) => {
+    const cle = F.nouvelleCle();
+    return { ...n, cle: await F.envelopperPourCompte(cle, carole.publicKey), ...(nom ? await F.scellerMeta({ nom }, cle) : {}) };
+  };
+  beforeAll(async () => {
+    vi.stubGlobal('localStorage', { getItem: (k) => cases.get(k) ?? null, setItem: (k, v) => { cases.set(k, v); }, removeItem: (k) => { cases.delete(k); } });
+    carole = await compte('carole'); moi = { email: carole.email, publicKey: carole.publicKey };
+  });
+  afterAll(() => { vi.stubGlobal('localStorage', undefined); });
+
+  it('une clé remplacée est refusée dès la création, sans avoir rien relu', async () => {
+    en(carole);
+    await F.creerDossier('Papiers', { moi });
+    const [n] = await racineDeCarole();
+    for (const faux of [await remplacee(n, 'Papiers'), await remplacee(n)]) {
+      const [r] = await ouvrir([faux]);
+      expect(r).toMatchObject({ illisible: true, cleBrute: null, bloque: expect.stringContaining('remplacer') });
+    }
+    expect((await ouvrir([n]))[0]).toMatchObject({ nom: 'Papiers' });
+  });
+
+  it('un élément rangé à la racine ou envoyé y garde sa clé', async () => {
+    en(carole);
+    const [papiers] = await ouvrir(await racineDeCarole());
+    const f = await F.televerser(fichier('note.txt', 'bonjour'), { dossier: papiers, moi });
+    await F.deplacer(f, null, moi);
+    const g = await F.televerser(fichier('autre.txt', 'salut'), { moi });
+    for (const id of [f.id, g.id]) {
+      const n = (await racineDeCarole()).find((x) => x.id === id);
+      expect((await ouvrir([await remplacee(n, 'x')]))[0].bloque).toBeTruthy();
+      expect((await ouvrir([n]))[0].illisible ?? false).toBe(false);
+    }
+  });
+
+  it('appareil neuf : un nom qui ne s’ouvre pas sous la clé rendue laisse l’élément illisible ; déjà connu, il reste utilisable', async () => {
+    const [n] = await racineDeCarole();
+    const abime = { ...n, meta: n.metaIv };
+    expect((await ouvrir([abime]))[0]).toMatchObject({ nom: 'Nom illisible' });
+    expect((await ouvrir([abime]))[0].cleBrute).toBeTruthy();
+    cases.clear();
+    expect((await ouvrir([await remplacee(n)]))[0]).toMatchObject({ illisible: true, cleBrute: null });
+    expect((await ouvrir([n]))[0].cleBrute).toBeTruthy(); // et rien de faux n'a été retenu
   });
 });
